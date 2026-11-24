@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from collections import defaultdict, deque
 import logging
+import os
 from pathlib import Path
 from typing import Any, Final, Mapping
 
 import netCDF4 as nc
 import numpy as np
 import pandas as pd
+import xarray as xr
 
+from milgrau.io.contracts import validate_level0_contract
 from milgrau.io.licel import parse_licel_group
 from milgrau.level0.config import station_pointing_angle_deg_from_zenith
 from milgrau.physics.solar import SOLAR_POSITION_ALGORITHM
@@ -260,27 +264,75 @@ def _write_solar_context(
     ds.setncattr("Segment_Count", np.int32(len(ordered_segments)))
 
 
+def _sort_profile_rows(rows: pd.DataFrame) -> pd.DataFrame:
+    if rows.empty:
+        return rows.reset_index(drop=True)
+    sort_cols = ["start_time_utc", "filepath"] if "filepath" in rows.columns else ["start_time_utc"]
+    return rows.sort_values(sort_cols, kind="mergesort").reset_index(drop=True)
+
+
 def _measurement_rows(group_df: pd.DataFrame) -> pd.DataFrame:
     df_meas = group_df[group_df["meas_type"] == "measurements"].copy()
-    if df_meas.empty:
-        return df_meas
-    return df_meas.sort_values("start_time_utc").reset_index(drop=True)
+    return _sort_profile_rows(df_meas)
 
 
-def _truncate_time_axis(
-    measurement_rows: pd.DataFrame,
+def _dark_current_rows(group_df: pd.DataFrame) -> pd.DataFrame:
+    df_dc = group_df[group_df["meas_type"] == "dark_current"].copy()
+    return _sort_profile_rows(df_dc)
+
+
+def _align_rows_by_filepath(
+    rows: pd.DataFrame,
+    accepted_files: list[str],
+    *,
+    label: str,
+) -> pd.DataFrame:
+    if "filepath" not in rows.columns:
+        raise KeyError(f"Cannot align {label} by identity without a filepath column.")
+    positions_by_path: defaultdict[str, deque[int]] = defaultdict(deque)
+    for row_pos, raw_path in enumerate(rows["filepath"].tolist()):
+        positions_by_path[str(raw_path)].append(row_pos)
+
+    matched_positions: list[int] = []
+    for raw_path in accepted_files:
+        key = str(raw_path)
+        queue = positions_by_path.get(key)
+        if not queue:
+            raise ValueError(
+                f"Accepted {label} file {key!r} is missing from session metadata; "
+                "refusing misaligned signal-time export."
+            )
+        matched_positions.append(queue.popleft())
+    return rows.iloc[matched_positions].reset_index(drop=True)
+
+
+def _align_measurement_rows(
+    group_df: pd.DataFrame,
+    lidar_data: Mapping[str, Any],
     num_times_tensor: int,
     session_id: str,
-    logger: logging.Logger,
 ) -> tuple[pd.DataFrame, int]:
-    if len(measurement_rows) != num_times_tensor:
-        n_copy = min(len(measurement_rows), num_times_tensor)
-        logger.warning(
-            f"  -> Time axis mismatch for {session_id}: metadata has {len(measurement_rows)} profiles "
-            f"but tensor has {num_times_tensor}. Truncating to {n_copy}."
+    measurement_rows = _measurement_rows(group_df)
+    accepted_files = lidar_data.get("accepted_files")
+    if accepted_files is not None:
+        accepted_list = [str(item) for item in accepted_files]
+        if len(accepted_list) != num_times_tensor:
+            raise ValueError(
+                f"Measurement identity mismatch for {session_id}: accepted_files has "
+                f"{len(accepted_list)} entries but tensor has {num_times_tensor} profiles."
+            )
+        aligned = _align_rows_by_filepath(
+            measurement_rows,
+            accepted_list,
+            label=f"measurements ({session_id})",
         )
-        measurement_rows = measurement_rows.iloc[:n_copy].reset_index(drop=True)
-        return measurement_rows, n_copy
+        return aligned, num_times_tensor
+
+    if len(measurement_rows) != num_times_tensor:
+        raise ValueError(
+            f"Time axis mismatch for {session_id}: metadata has {len(measurement_rows)} profiles "
+            f"but tensor has {num_times_tensor}. Refusing silent tail truncation without accepted_files identity."
+        )
     return measurement_rows, num_times_tensor
 
 
@@ -412,12 +464,11 @@ def _laser_shot_matrix(lidar_data: Mapping[str, Any], num_times: int, num_channe
             raise ValueError("No positive laser-shot metadata available for Level 0 export.")
         return np.full((num_times, num_channels), fallback, dtype=np.int32)
     shots = np.asarray(values)
-    if shots.ndim != 2 or shots.shape[1] != num_channels or shots.shape[0] < num_times:
+    if shots.ndim != 2 or shots.shape[1] != num_channels or shots.shape[0] != num_times:
         raise ValueError(
-            "laser_shots must have shape (time, channels) conformable with Raw_Lidar_Data; "
-            f"got {shots.shape}, expected at least ({num_times}, {num_channels})."
+            "laser_shots must have exact shape (time, channels) matching Raw_Lidar_Data; "
+            f"got {shots.shape}, expected ({num_times}, {num_channels})."
         )
-    shots = shots[:num_times, :]
     if not np.all(np.isfinite(shots)) or np.any(shots <= 0):
         raise ValueError("Laser_Shots contains non-finite or non-positive values.")
     return shots.astype(np.int32)
@@ -684,7 +735,11 @@ def _write_dark_current_time_axes(
 ) -> None:
     if dark_current_rows.empty:
         return
-    rows = dark_current_rows.sort_values("start_time_utc").reset_index(drop=True).iloc[:num_time_bck]
+    rows = dark_current_rows.reset_index(drop=True)
+    if len(rows) != num_time_bck:
+        raise ValueError(
+            f"Dark-current time axis mismatch: {len(rows)} metadata rows for {num_time_bck} tensor profiles."
+        )
     reference_time = pd.to_datetime(rows["start_time_utc"], utc=True).iloc[0]
     start_offsets, stop_offsets, normalization_attrs = _scc_time_axis(
         rows,
@@ -750,6 +805,65 @@ def _write_dark_current_laser_shots(
     variable[:] = stacked_shots
 
 
+def _prepare_dark_current(
+    group_df: pd.DataFrame,
+    logger: logging.Logger,
+) -> tuple[dict[str, Any] | None, pd.DataFrame]:
+    """Parse dark-current files in chronological order and align rows by identity."""
+    df_dc = _dark_current_rows(group_df)
+    if df_dc.empty:
+        return None, df_dc
+    dc_files = df_dc["filepath"].tolist()
+    dc_data = parse_licel_group(dc_files, logger)
+    rejected = list(dc_data.get("rejected_files", []))
+    if rejected:
+        logger.warning(
+            "  -> Rejected %d/%d dark-current file(s) during Licel binary parse.",
+            len(rejected),
+            len(dc_files),
+        )
+    if not dc_data.get("tensors"):
+        logger.warning("  -> Dark current files found but parsing failed. NetCDF will lack Background_Profile.")
+        return None, df_dc.iloc[0:0].copy()
+
+    first_tensor = np.asarray(next(iter(dc_data["tensors"].values())))
+    num_time_bck = int(first_tensor.shape[0])
+    accepted_indices = dc_data.get("accepted_indices")
+    accepted_files = dc_data.get("accepted_files")
+    if accepted_indices is not None:
+        if len(accepted_indices) != num_time_bck:
+            raise ValueError(
+                f"Dark-current identity mismatch: {len(accepted_indices)} accepted indices "
+                f"for {num_time_bck} tensor profiles."
+            )
+        aligned_dc = df_dc.iloc[accepted_indices].reset_index(drop=True)
+    elif accepted_files is not None:
+        accepted_list = [str(item) for item in accepted_files]
+        if len(accepted_list) != num_time_bck:
+            raise ValueError(
+                f"Dark-current identity mismatch: {len(accepted_list)} accepted files "
+                f"for {num_time_bck} tensor profiles."
+            )
+        aligned_dc = _align_rows_by_filepath(df_dc, accepted_list, label="dark_current")
+    else:
+        if len(df_dc) != num_time_bck:
+            raise ValueError(
+                f"Dark-current time axis mismatch: metadata has {len(df_dc)} profiles "
+                f"but tensor has {num_time_bck}."
+            )
+        aligned_dc = df_dc
+    return dc_data, aligned_dc
+
+
+def _unlink_quietly(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def write_dark_current_profile(
     ds: nc.Dataset,
     group_df: pd.DataFrame,
@@ -758,20 +872,18 @@ def write_dark_current_profile(
     num_points: int,
     logger: logging.Logger,
     config: Mapping[str, Any] | None = None,
+    *,
+    dc_data: Mapping[str, Any] | None = None,
+    dark_rows: pd.DataFrame | None = None,
 ) -> None:
     availability = np.zeros(num_channels, dtype=np.int8)
-    df_dc = group_df[group_df["meas_type"] == "dark_current"]
-    if df_dc.empty:
-        _write_dark_current_availability(ds, availability)
-        return
-    dc_files = df_dc["filepath"].tolist()
-    dc_data = parse_licel_group(dc_files, logger)
-    if not dc_data.get("tensors"):
-        logger.warning("  -> Dark current files found but parsing failed. NetCDF will lack Background_Profile.")
+    if dc_data is None and dark_rows is None:
+        dc_data, dark_rows = _prepare_dark_current(group_df, logger)
+    if dc_data is None or dark_rows is None or dark_rows.empty or not dc_data.get("tensors"):
         _write_dark_current_availability(ds, availability)
         return
     first_tensor = next(iter(dc_data["tensors"].values()))
-    num_time_bck = first_tensor.shape[0]
+    num_time_bck = int(first_tensor.shape[0])
     ds.createDimension("time_bck", num_time_bck)
     bck_prof = ds.createVariable("Background_Profile", "f8", ("time_bck", "channels", "points"), zlib=True)
     bck_prof.long_name = "Dark-current background profile"
@@ -784,18 +896,17 @@ def write_dark_current_profile(
             )
             continue
         dc_tensor = np.asarray(dc_data["tensors"][ch_name], dtype=np.float64)
-        if dc_tensor.ndim != 2 or dc_tensor.shape[1] != num_points:
+        if dc_tensor.ndim != 2 or dc_tensor.shape != (num_time_bck, num_points):
             logger.warning(
-                f"  -> Dark-current channel {ch_name} has shape {dc_tensor.shape}; expected (*, {num_points}). "
-                "Filling with NaN and flagging unavailable."
+                f"  -> Dark-current channel {ch_name} has shape {dc_tensor.shape}; "
+                f"expected ({num_time_bck}, {num_points}). Filling with NaN and flagging unavailable."
             )
             continue
-        n_copy = min(num_time_bck, dc_tensor.shape[0])
-        stacked_dc[:n_copy, i, :] = dc_tensor[:n_copy, :]
+        stacked_dc[:, i, :] = dc_tensor
         availability[i] = 1
     bck_prof[:] = stacked_dc
     _write_dark_current_laser_shots(ds, dc_data, channels, num_time_bck, logger)
-    _write_dark_current_time_axes(ds, df_dc, num_time_bck, config or {}, logger)
+    _write_dark_current_time_axes(ds, dark_rows, num_time_bck, config or {}, logger)
     _write_dark_current_availability(ds, availability)
     logger.info(f"  -> Successfully injected Dark Current matrix ({num_time_bck} profiles).")
 
@@ -811,16 +922,25 @@ def build_level0_netcdf(
     *,
     scc_export: bool = False,
 ) -> None:
-    """Generate a Level-0 NetCDF from parsed Licel tensors, with optional SCC mapping."""
+    """Generate a Level-0 NetCDF atomically from parsed Licel tensors."""
+    target_path = Path(netcdf_path)
+    tmp_path: Path | None = None
     try:
         tensors = lidar_data["tensors"]
         channels = lidar_data["channels"]
         num_times_tensor, num_points = validate_lidar_tensors(tensors, channels)
         num_channels = len(channels)
-        measurement_rows = _measurement_rows(group_df)
-        measurement_rows, num_times = _truncate_time_axis(measurement_rows, num_times_tensor, session_id, logger)
+        measurement_rows, num_times = _align_measurement_rows(
+            group_df,
+            lidar_data,
+            num_times_tensor,
+            session_id,
+        )
         if num_times <= 0:
             raise ValueError("No valid time profiles available after tensor/time-axis validation.")
+        dc_data, dark_rows = _prepare_dark_current(group_df, logger)
+        effective_group_df = pd.concat([measurement_rows, dark_rows], ignore_index=True)
+
         measurement_start_times = pd.to_datetime(measurement_rows["start_time_utc"], utc=True)
         reference_time = measurement_start_times.iloc[0]
         start_offsets, stop_offsets, normalization_attrs = _scc_time_axis(
@@ -834,10 +954,13 @@ def build_level0_netcdf(
         pressure_hpa = _surface_representative_value(weather_data, "pressure_hpa")
         temperature_c = _surface_representative_value(weather_data, "temperature_c")
         laser_shots = _laser_shot_matrix(lidar_data, num_times, num_channels)
-        with nc.Dataset(netcdf_path, "w", format="NETCDF4") as ds:
+
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target_path.parent / f".{target_path.name}.{os.getpid()}.build.tmp.nc"
+        with nc.Dataset(str(tmp_path), "w", format="NETCDF4") as ds:
             ds.setncatts(
                 build_level0_global_attributes(
-                    session_id, lidar_data, group_df, weather_data, config,
+                    session_id, lidar_data, effective_group_df, weather_data, config,
                     scc_export=scc_export,
                 )
             )
@@ -863,12 +986,22 @@ def build_level0_netcdf(
             _write_lr_input(ds, channels, config)
             write_dark_current_profile(
                 ds,
-                group_df,
+                effective_group_df,
                 channels,
                 num_channels,
                 num_points,
                 logger,
                 config=config,
+                dc_data=dc_data,
+                dark_rows=dark_rows,
             )
+
+        with xr.open_dataset(tmp_path, cache=False) as built:
+            validate_level0_contract(built)
+
+        os.replace(tmp_path, target_path)
+        tmp_path = None
     except Exception as exc:
         raise RuntimeError(f"Failed to build NetCDF: {exc}") from exc
+    finally:
+        _unlink_quietly(tmp_path)

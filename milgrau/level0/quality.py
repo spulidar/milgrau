@@ -14,9 +14,12 @@ def _screen_acquisition_rows(
     df: pd.DataFrame,
     *,
     tolerance_fraction: float,
+    min_shot_tolerance: int,
     header_time_jitter_s: float,
 ) -> tuple[pd.DataFrame, pd.DataFrame, float | None, float | None]:
     """Apply one acquisition QA rule to one homogeneous measurement class."""
+    if min_shot_tolerance < 0:
+        raise ValueError("min_shot_tolerance must be non-negative.")
     if df.empty:
         return df.copy(), df.copy(), None, None
 
@@ -42,18 +45,23 @@ def _screen_acquisition_rows(
 
     shot_limit = tolerance_fraction * expected_shots
     shot_deviation = abs(shots - expected_shots)
-    bad_shots = shot_deviation >= shot_limit if shot_limit > 0.0 else shot_deviation > 0.0
+    fractional_bad_shots = (
+        shot_deviation >= shot_limit if shot_limit > 0.0 else shot_deviation > 0.0
+    )
+    bad_shots = fractional_bad_shots & (shot_deviation > float(min_shot_tolerance))
     bad_rates = rates.isna() | (rates <= 0) | (abs(rates - expected_rate) > 1e-9)
 
     # Licel header timestamps have whole-second precision, whereas physical
     # acquisition durations can be fractional (e.g. 10 shots at 20 Hz = 0.5 s).
-    # Validate each file against its own unrounded physical duration.  Do not
-    # reject an entire session because its modal duration is not near an integer.
+    # Validate each file against its own unrounded physical duration. A
+    # quantized 0 s header duration is accepted only when the positive physical
+    # duration itself lies within header_time_jitter_s; negative durations are
+    # always rejected.
     physical_duration_s = shots / rates.where(rates > 0)
     nominal_duration_s = expected_shots / expected_rate
     bad_duration = (
         durations.isna()
-        | (durations <= 0)
+        | (durations < 0)
         | physical_duration_s.isna()
         | ((durations - physical_duration_s).abs() > header_time_jitter_s)
     )
@@ -93,6 +101,7 @@ def filter_laser_shots(
     logger: logging.Logger,
     *,
     tolerance_fraction: float,
+    min_shot_tolerance: int = 0,
     header_time_jitter_s: float,
 ) -> pd.DataFrame:
     """Apply explicitly configured acquisition QA to measurements and dark currents.
@@ -115,11 +124,13 @@ def filter_laser_shots(
             good_meas, bad_meas, expected_meas_shots, expected_meas_duration = _screen_acquisition_rows(
                 df_meas,
                 tolerance_fraction=tolerance_fraction,
+                min_shot_tolerance=min_shot_tolerance,
                 header_time_jitter_s=header_time_jitter_s,
             )
             good_dc, bad_dc, expected_dc_shots, expected_dc_duration = _screen_acquisition_rows(
                 df_dc,
                 tolerance_fraction=tolerance_fraction,
+                min_shot_tolerance=min_shot_tolerance,
                 header_time_jitter_s=header_time_jitter_s,
             )
 
@@ -127,6 +138,16 @@ def filter_laser_shots(
             bad_files = len(bad_meas) + len(bad_dc)
             accepted_files = total_files - bad_files
             loss_percent = (bad_files / total_files) * 100.0 if total_files > 0 else 0.0
+            zero_dur_meas = (
+                int((pd.to_numeric(good_meas["duration"], errors="coerce") == 0).sum())
+                if not good_meas.empty
+                else 0
+            )
+            zero_dur_dc = (
+                int((pd.to_numeric(good_dc["duration"], errors="coerce") == 0).sum())
+                if not good_dc.empty
+                else 0
+            )
             message = f"{accepted_files}/{total_files} accepted | {bad_files} rejected"
             if loss_percent > 10.0:
                 qa_logger.warning(message)
@@ -135,15 +156,19 @@ def filter_laser_shots(
 
             qa_logger.debug(
                 "measurement_rejects=%d dark_current_rejects=%d loss=%.1f%% | "
-                "measurement_nominal_shots=%s measurement_nominal_duration_s=%s | "
-                "dark_nominal_shots=%s dark_nominal_duration_s=%s",
+                "measurement_nominal_shots=%s measurement_nominal_duration_s=%s "
+                "measurement_zero_duration_accepted=%d | "
+                "dark_nominal_shots=%s dark_nominal_duration_s=%s "
+                "dark_zero_duration_accepted=%d",
                 len(bad_meas),
                 len(bad_dc),
                 loss_percent,
                 expected_meas_shots,
                 expected_meas_duration,
+                zero_dur_meas,
                 expected_dc_shots,
                 expected_dc_duration,
+                zero_dur_dc,
             )
             for rejected in (bad_meas, bad_dc):
                 for raw in rejected.itertuples(index=False):

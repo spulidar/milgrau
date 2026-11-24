@@ -32,8 +32,9 @@ Discovery does **not** automatically move or delete rejected files. A corrupt he
 
 | Setting | Distributed value | Interpretation |
 | --- | --- | --- |
-| `level0.acquisition_qa.laser_shot_tolerance_fraction` | `0.002` | Deviation tolerance around the homogeneous-group modal shot count |
-| `level0.acquisition_qa.licel_header_time_jitter_s` | `1.0` | Allowable header duration deviation from nominal duration |
+| `level0.acquisition_qa.laser_shot_tolerance_fraction` | `0.002` | Fractional deviation tolerance around the homogeneous-group modal shot count |
+| `level0.acquisition_qa.laser_shot_min_tolerance` | `1` | Minimum absolute shot-count tolerance (`±N` shots) for short/high-cadence acquisitions |
+| `level0.acquisition_qa.licel_header_time_jitter_s` | `1.0` | Allowable header duration deviation from physical duration (including quantized `0 s` headers for sub-jitter acquisitions) |
 | `level0.session.max_gap_seconds` | `1800` | Maximum acquisition pause compatible with one continuous session |
 | `level0.solar_regime.day_night_threshold_deg` | `-3.0` | Threshold for geometric solar-center elevation |
 | `level0.dark_current.max_association_hours` | `12.0` | Maximum distance between a dark acquisition and nearest session |

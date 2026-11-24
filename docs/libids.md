@@ -63,7 +63,7 @@ LIBIDS tests measurements and dark currents separately, preserving the distincti
 1. Missing, zero or invalid laser-shot counts.
 2. Shot-count deviation from the modal nominal count.
 3. Missing/nonpositive or inconsistent laser frequency.
-4. Missing/nonpositive header duration, or incompatibility with the nominal physical duration and configured header-time jitter.
+4. Missing/negative header duration, or incompatibility with the file's physical duration (`nshots / laser_freq`) beyond configured header-time jitter (a quantized `0 s` whole-second header is accepted only when the positive physical duration itself lies within `licel_header_time_jitter_s`).
 
 The distributed settings are:
 
@@ -71,10 +71,11 @@ The distributed settings are:
 level0:
   acquisition_qa:
     laser_shot_tolerance_fraction: 0.002
+    laser_shot_min_tolerance: 1
     licel_header_time_jitter_s: 1.0
 ~~~
 
-The shot-count criterion uses a 0.2% fractional tolerance. Rejection reasons are logged for affected original paths; an invalid group is not treated as a valid observation with invented shots or durations. A high proportion of rejected files produces a warning.
+The shot-count criterion combines the `0.2%` fractional tolerance with an explicit minimum absolute tolerance (`±1` shot) so discrete one-shot boundary jitter in short acquisitions is not spuriously rejected. Rejection reasons are logged for affected original paths; an invalid group is not treated as a valid observation with invented shots or durations. A high proportion of rejected files produces a warning.
 
 An important distinction: **the acquisition QA supports optional SCC timestamp normalization in SCC-compatible derivatives**; it does not justify silently rewriting the raw scientific acquisition timeline.
 

@@ -61,6 +61,16 @@ def test_validate_level0_contract_rejects_bad_laser_shots() -> None:
         validate_level0_contract(ds)
 
 
+def test_validate_level0_contract_allows_zero_span_segment_and_rejects_reversed() -> None:
+    ds = _minimal_level0()
+    ds["Segment_End_Time_UTC"][0] = ds["Segment_Start_Time_UTC"][0]
+    validate_level0_contract(ds)
+
+    ds["Segment_End_Time_UTC"][0] = ds["Segment_Start_Time_UTC"][0] - 1
+    with pytest.raises(ValueError, match="segment start/end times"):
+        validate_level0_contract(ds)
+
+
 def _add_level1_atmosphere(ds: xr.Dataset, *, source_type: str = "ussa76") -> xr.Dataset:
     n_altitude = ds.sizes["altitude"]
     atmosphere_time = pd.date_range("2024-01-01T00:00:00", periods=2, freq="1h")

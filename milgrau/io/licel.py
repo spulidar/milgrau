@@ -83,6 +83,37 @@ def _parse_global_header_line(line3: str, filepath: str) -> tuple[int, int, int]
     return fallback_shots, laser_freq, num_channels
 
 
+def _extract_global_laser_rates(line3: str) -> dict[int, int]:
+    """Return ``{1: Rate1, 2: Rate2}`` from a standard 5-token Licel global header."""
+    parts = line3.split()
+    if len(parts) < 5 or not all(math.isfinite(_finite_float(token)) for token in parts[:4]):
+        return {}
+    return {
+        1: int(round(_finite_float(parts[1], 0.0))),
+        2: int(round(_finite_float(parts[3], 0.0))),
+    }
+
+
+def _resolve_active_laser_frequency(
+    rates_by_laser: dict[int, int],
+    channels_meta: list[dict[str, int | float | bool | str]],
+    fallback_freq: int,
+) -> int:
+    """Resolve the laser repetition rate matching active channels' ``LaserUsed``."""
+    if not rates_by_laser:
+        return fallback_freq
+    matched_rates = [
+        rates_by_laser[int(channel["laser_used"])]
+        for channel in channels_meta
+        if int(channel["active"]) != 0
+        and int(channel.get("laser_used", 0)) in rates_by_laser
+        and rates_by_laser[int(channel["laser_used"])] > 0
+    ]
+    if matched_rates:
+        return int(mode(matched_rates))
+    return fallback_freq
+
+
 def _channel_name(raw_wavelength: str, is_photon_counting: bool) -> str:
     """Normalize one Licel wavelength token into the project channel naming scheme."""
     clean_wl = re.sub(r"[^0-9]", "", raw_wavelength.split(".")[0]).lstrip("0") or "0"
@@ -222,10 +253,12 @@ def read_licel_header(
             line2 = file.readline().decode("utf-8", errors="ignore").strip()
             line3 = file.readline().decode("utf-8", errors="ignore").strip()
             fallback_shots, laser_freq, num_channels = _parse_global_header_line(line3, filepath)
+            rates_by_laser = _extract_global_laser_rates(line3)
             channels_meta = [
                 _parse_channel_metadata(file.readline().decode("utf-8", errors="ignore").strip(), filepath)
                 for _ in range(num_channels)
             ]
+            laser_freq = _resolve_active_laser_frequency(rates_by_laser, channels_meta, laser_freq)
 
         start_time_utc, stop_time_utc = _extract_licel_datetimes(line2)
         duration = (stop_time_utc - start_time_utc).total_seconds()
@@ -251,10 +284,12 @@ def parse_single_licel_file(filepath: str) -> dict:
         _ = file.readline()
         line3 = file.readline().decode("utf-8", errors="ignore").strip()
         fallback_shots, laser_freq, num_channels = _parse_global_header_line(line3, filepath)
+        rates_by_laser = _extract_global_laser_rates(line3)
         channels_meta = []
         for _ in range(num_channels):
             ch_line = file.readline().decode("utf-8", errors="ignore").strip()
             channels_meta.append(_parse_channel_metadata(ch_line, filepath))
+        laser_freq = _resolve_active_laser_frequency(rates_by_laser, channels_meta, laser_freq)
         file.readline()
         binary_payload = file.read()
 
@@ -340,17 +375,25 @@ def _metadata_compatible(
 
 
 def parse_licel_group(filepaths: list[str], logger: logging.Logger) -> dict:
-    """Parse multiple Licel files into time x range tensors and SCC metadata."""
+    """Parse multiple Licel files into time x range tensors and SCC metadata.
+
+    Preserves the caller-supplied chronological order and records exact
+    accepted/rejected file identities so downstream NetCDF writers align
+    signals, shots, timestamps, solar context, and provenance by identity.
+    """
     logger.debug("Parsing %d raw binary files", len(filepaths))
     time_series: defaultdict[str, list[np.ndarray]] = defaultdict(list)
     global_shots: list[int] = []
     laser_shot_rows: list[list[int]] = []
+    accepted_files: list[str] = []
+    accepted_indices: list[int] = []
+    rejected_files: list[dict[str, str]] = []
     baseline_channels: Optional[tuple[str, ...]] = None
     baseline_points: Optional[dict[str, int]] = None
     baseline_laser_freq: Optional[int] = None
     baseline_metadata: Optional[dict[str, dict[str, int | float | bool | str]]] = None
 
-    for filepath in sorted(filepaths):
+    for input_index, filepath in enumerate(filepaths):
         try:
             parsed = parse_single_licel_file(filepath)
             data = parsed["data"]
@@ -365,22 +408,24 @@ def parse_licel_group(filepaths: list[str], logger: logging.Logger) -> dict:
                 baseline_metadata = metadata_by_name
             else:
                 if channels != baseline_channels:
-                    logger.warning(
-                        f"    -> Skipping incompatible file {Path(filepath).name}: channel set {channels} differs from baseline {baseline_channels}."
-                    )
+                    reason = f"channel set {channels} differs from baseline {baseline_channels}"
+                    logger.warning(f"    -> Skipping incompatible file {Path(filepath).name}: {reason}.")
+                    rejected_files.append({"filepath": str(filepath), "reason": reason})
                     continue
                 if points != baseline_points:
-                    logger.warning(f"    -> Skipping incompatible file {Path(filepath).name}: range-bin count differs from baseline.")
+                    reason = "range-bin count differs from baseline"
+                    logger.warning(f"    -> Skipping incompatible file {Path(filepath).name}: {reason}.")
+                    rejected_files.append({"filepath": str(filepath), "reason": reason})
                     continue
                 if laser_freq != baseline_laser_freq:
-                    logger.warning(
-                        f"    -> Skipping incompatible file {Path(filepath).name}: laser frequency {laser_freq} differs from baseline {baseline_laser_freq}."
-                    )
+                    reason = f"laser frequency {laser_freq} differs from baseline {baseline_laser_freq}"
+                    logger.warning(f"    -> Skipping incompatible file {Path(filepath).name}: {reason}.")
+                    rejected_files.append({"filepath": str(filepath), "reason": reason})
                     continue
                 if baseline_metadata is None or not _metadata_compatible(baseline_metadata, metadata_by_name):
-                    logger.warning(
-                        f"    -> Skipping incompatible file {Path(filepath).name}: SCC acquisition metadata differ from baseline."
-                    )
+                    reason = "SCC acquisition metadata differ from baseline"
+                    logger.warning(f"    -> Skipping incompatible file {Path(filepath).name}: {reason}.")
+                    rejected_files.append({"filepath": str(filepath), "reason": reason})
                     continue
 
             shot_row = [int(parsed["shots_by_channel"][ch_name]) for ch_name in channels]
@@ -388,10 +433,13 @@ def parse_licel_group(filepaths: list[str], logger: logging.Logger) -> dict:
                 raise ValueError(f"One or more channels in {filepath} have invalid laser shots: {shot_row}")
             laser_shot_rows.append(shot_row)
             global_shots.extend(shot_row)
+            accepted_files.append(str(filepath))
+            accepted_indices.append(input_index)
             for ch_name, array in data.items():
                 time_series[ch_name].append(array)
         except (OSError, ValueError) as exc:
             logger.warning(f"    -> Failed to read {Path(filepath).name}: {exc}")
+            rejected_files.append({"filepath": str(filepath), "reason": str(exc)})
             continue
 
     if not time_series or baseline_channels is None or baseline_metadata is None:
@@ -401,6 +449,9 @@ def parse_licel_group(filepaths: list[str], logger: logging.Logger) -> dict:
             "channels": [],
             "laser_shots": np.empty((0, 0), dtype=np.int32),
             "channel_metadata": {},
+            "accepted_files": [],
+            "accepted_indices": [],
+            "rejected_files": rejected_files,
         }
 
     tensor_dict = {ch_name: np.vstack(time_series[ch_name]) for ch_name in baseline_channels}
@@ -411,4 +462,7 @@ def parse_licel_group(filepaths: list[str], logger: logging.Logger) -> dict:
         "channels": list(baseline_channels),
         "laser_shots": np.asarray(laser_shot_rows, dtype=np.int32),
         "channel_metadata": channel_metadata,
+        "accepted_files": accepted_files,
+        "accepted_indices": accepted_indices,
+        "rejected_files": rejected_files,
     }

@@ -94,7 +94,11 @@ def test_libids_aggregates_ok_skip_and_error_groups(tmp_path: Path, monkeypatch)
     }
     calls: list[str] = []
     resolved = SimpleNamespace(
-        acquisition_qa=SimpleNamespace(laser_shot_tolerance_fraction=0.002, licel_header_time_jitter_s=1.0)
+        acquisition_qa=SimpleNamespace(
+            laser_shot_tolerance_fraction=0.002,
+            laser_shot_min_tolerance=1,
+            licel_header_time_jitter_s=1.0,
+        )
     )
 
     monkeypatch.setattr(libids, "validate_level0_config", lambda _config: None)
@@ -312,7 +316,9 @@ def test_libids_runs_qa_then_processing_per_session(tmp_path: Path, monkeypatch)
     }
     resolved = SimpleNamespace(
         acquisition_qa=SimpleNamespace(
-            laser_shot_tolerance_fraction=0.002, licel_header_time_jitter_s=1.0
+            laser_shot_tolerance_fraction=0.002,
+            laser_shot_min_tolerance=1,
+            licel_header_time_jitter_s=1.0,
         )
     )
     events: list[str] = []
@@ -358,7 +364,9 @@ def test_libids_qa_failure_skips_only_affected_session(tmp_path: Path, monkeypat
     }
     resolved = SimpleNamespace(
         acquisition_qa=SimpleNamespace(
-            laser_shot_tolerance_fraction=0.002, licel_header_time_jitter_s=1.0
+            laser_shot_tolerance_fraction=0.002,
+            laser_shot_min_tolerance=1,
+            licel_header_time_jitter_s=1.0,
         )
     )
     processed: list[str] = []

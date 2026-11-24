@@ -157,8 +157,8 @@ def _validate_level0_solar_contract(ds: xr.Dataset) -> None:
 
     starts = np.asarray(ds["Segment_Start_Time_UTC"].values, dtype=np.int64)
     ends = np.asarray(ds["Segment_End_Time_UTC"].values, dtype=np.int64)
-    if starts.shape != ends.shape or np.any(ends <= starts):
-        raise ValueError("Level 0 segment start/end times must be ordered and positive-duration.")
+    if starts.shape != ends.shape or np.any(ends < starts):
+        raise ValueError("Level 0 segment start/end times must be ordered (end >= start).")
     try:
         threshold = float(ds.attrs["Solar_Day_Night_Threshold_deg"])
     except (KeyError, TypeError, ValueError) as exc:

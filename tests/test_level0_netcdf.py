@@ -316,17 +316,17 @@ def test_build_level0_netcdf_requires_explicit_background_window(tmp_path: Path)
         )
 
 
-def test_build_level0_netcdf_truncates_time_axis_and_shots(tmp_path: Path) -> None:
-    output_path = tmp_path / "level0_truncated.nc"
+def test_build_level0_netcdf_rejects_unexplained_time_axis_mismatch(tmp_path: Path) -> None:
+    output_path = tmp_path / "level0_mismatch.nc"
     lidar_data = _lidar_data()
     lidar_data["tensors"] = {"532.AN": np.ones((1, 4)), "532.PC": np.ones((1, 4)) * 2.0}
-    build_level0_netcdf(
-        str(output_path), SESSION_ID, lidar_data, _group_df(tmp_path, False),
-        _weather_data(), _config(), logging.getLogger("test")
-    )
-    with xr.open_dataset(output_path) as ds:
-        assert ds.sizes["time"] == 1
-        np.testing.assert_array_equal(ds["Laser_Shots"].values, np.array([[1200, 2400]], dtype=np.int32))
+    with pytest.raises(RuntimeError, match="Time axis mismatch"):
+        build_level0_netcdf(
+            str(output_path), SESSION_ID, lidar_data, _group_df(tmp_path, False),
+            _weather_data(), _config(), logging.getLogger("test"),
+        )
+    assert not output_path.exists()
+    assert not list(tmp_path.glob("*.tmp.nc"))
 
 
 def test_build_level0_netcdf_rejects_missing_resolved_scc_channel_id(tmp_path: Path) -> None:
@@ -452,3 +452,341 @@ def test_scc_time_normalization_diagnostics_are_debug_only(
     records = [record for record in caplog.records if "SCC time axis normalized" in record.getMessage()]
     assert len(records) == 1
     assert records[0].levelno == logging.DEBUG
+
+
+def _write_o01_licel(path: Path, *, shots: int, pc_payload: list[int], an_payload: list[int]) -> Path:
+    from tests.test_licel import _write_synthetic_licel_file
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return _write_synthetic_licel_file(
+        path,
+        n_shots=shots,
+        channels=[
+            {
+                "active": 1,
+                "is_pc": 0,
+                "laser_used": 1,
+                "points": len(an_payload),
+                "bin_width_m": 7.5,
+                "wavelength": "532.0",
+                "adc_bits": 12,
+                "shots": shots,
+                "adc_range_v": 0.5,
+                "payload": an_payload,
+            },
+            {
+                "active": 1,
+                "is_pc": 1,
+                "laser_used": 1,
+                "points": len(pc_payload),
+                "bin_width_m": 7.5,
+                "wavelength": "532.0",
+                "adc_bits": 0,
+                "shots": shots,
+                "adc_range_v": 0.0,
+                "payload": pc_payload,
+            },
+        ],
+    )
+
+
+def _o01_processing_config(tmp_path: Path, *, enable_scc: bool = False) -> dict:
+    cfg_file = tmp_path / "config.yaml"
+    station_file = tmp_path / "station.yaml"
+    cfg_file.write_text("project:\n  name: MILGRAU\n", encoding="utf-8")
+    station_file.write_text("station:\n  id: spu\n", encoding="utf-8")
+    site = {"latitude": -23.5615, "longitude": -46.7383, "station_altitude_m": 740.0}
+    config: dict = {
+        "_config_file": str(cfg_file),
+        "_station_config_path": str(station_file),
+        "directories": {
+            "raw_data": str(tmp_path),
+            "processed_data": str(tmp_path / "processed"),
+            "log_dir": str(tmp_path / "logs"),
+        },
+        "processing": {
+            "incremental": False,
+            "spurious_extensions": [],
+            "raw_scan_ignore_dirs": [],
+            "quarantine_dir": str(tmp_path / "quarantine"),
+        },
+        "level0": {
+            "acquisition_qa": {
+                "laser_shot_tolerance_fraction": 0.002,
+                "laser_shot_min_tolerance": 1,
+                "licel_header_time_jitter_s": 1.0,
+            },
+            "session": {"max_gap_seconds": 1800.0},
+            "solar_regime": {"day_night_threshold_deg": -3.0},
+            "dark_current": {"max_association_hours": 12.0},
+            "surface_weather": {"missing_policy": "nan"},
+        },
+        "level1": {"background": {"start_altitude_m": 29000.0, "stop_altitude_m": 29999.0}},
+        "_station_catalog": {
+            "station": {
+                "id": "spu",
+                "name": "SPU-Lidar",
+                "institution": "IPEN/USP",
+                "timezone": "America/Sao_Paulo",
+                "site": dict(site),
+                "lidar_geometry": {"pointing_angle_deg_from_zenith": 0.0},
+                "lidar_ratio_climatology": {
+                    "provenance": {"source": "test"},
+                    "std_sr": {"532": 10.0},
+                    "monthly_sr": {"532": {f"{m:02d}": 55.0 for m in range(1, 13)}},
+                },
+            },
+            "calibrations": {"spu-channel-corrections-v1": {"provenance": {"source": "test"}, "channels": {}}},
+            "profiles": [
+                {
+                    "id": "spu-test",
+                    "valid_from": "2020-01-01",
+                    "valid_to": None,
+                    "calibration_id": "spu-channel-corrections-v1",
+                    "site": dict(site),
+                }
+            ],
+        },
+    }
+    if enable_scc:
+        scc_file = tmp_path / "scc.yaml"
+        scc_file.write_text("station_id: spu\n", encoding="utf-8")
+        config["scc"] = {"enabled": True, "config_file": str(scc_file), "state_dir": str(tmp_path / ".state/scc")}
+        config["_scc_config_path"] = str(scc_file)
+        config["_scc_catalog"] = {
+            "station_id": "spu",
+            "scc_policy": {
+                "sounding": {"enabled": False, "source": "cached_observation", "missing_policy": "skip"},
+                "lr_input": {"source": "climatology_ancillary", "fixed_value": 1, "raman_companions_nm": {"532": []}},
+            },
+            "products": {634: {"type": "elastic_backscatter", "wavelength_nm": 532, "usecase": 1, "channel_count": 2}},
+            "profiles": {
+                "spu-test": {
+                    "night": {
+                        "configuration_id": 484,
+                        "product_ids": [634],
+                        "name": "test SCC night",
+                        "channels": {"532.AN": 722, "532.PC": 716},
+                    }
+                }
+            },
+        }
+    return config
+
+
+def test_o01_out_of_order_filenames_preserve_signal_time_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from milgrau.level0 import processing
+    from milgrau.operations import ExecutionStatus
+
+    f1 = _write_o01_licel(tmp_path / "z_first.licel", shots=100, an_payload=[10, 20, 30, 40], pc_payload=[1, 2, 3, 4])
+    f2 = _write_o01_licel(tmp_path / "a_middle.licel", shots=200, an_payload=[50, 60, 70, 80], pc_payload=[10, 20, 30, 40])
+    f3 = _write_o01_licel(tmp_path / "m_last.licel", shots=300, an_payload=[90, 100, 110, 120], pc_payload=[100, 200, 300, 400])
+
+    group_df = pd.DataFrame.from_records([
+        {"filepath": str(f1), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:00:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:05:00Z")},
+        {"filepath": str(f2), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:05:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:10:00Z")},
+        {"filepath": str(f3), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:10:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:15:00Z")},
+    ])
+    monkeypatch.setattr(processing, "fetch_group_weather", lambda *_args: _weather_data())
+    session_id = "spu_20240101-0000Z_20240101-0015Z"
+    result = processing.process_session_group(
+        session_id, group_df, _o01_processing_config(tmp_path), logging.getLogger("test.o01.order"),
+    )
+    assert result.status is ExecutionStatus.OK, result.cause
+    with xr.open_dataset(result.output_path, cache=False) as ds:
+        validate_level0_contract(ds)
+        np.testing.assert_array_equal(ds["Raw_Data_Start_Time"].values[:, 0], np.array([0, 300, 600], dtype=np.int32))
+        np.testing.assert_array_equal(ds["Laser_Shots"].values[:, 1], np.array([100, 200, 300], dtype=np.int32))
+        np.testing.assert_array_equal(
+            ds["Raw_Lidar_Data"].isel(channels=1).values,
+            np.array([[1, 2, 3, 4], [10, 20, 30, 40], [100, 200, 300, 400]], dtype=np.float64),
+        )
+
+
+def test_o01_truncated_middle_file_aligns_remaining_timestamps_and_excludes_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from milgrau.level0 import processing
+    from milgrau.operations import ExecutionStatus
+
+    f1 = _write_o01_licel(tmp_path / "01_first.licel", shots=100, an_payload=[10, 20, 30, 40], pc_payload=[1, 2, 3, 4])
+    f2 = _write_o01_licel(tmp_path / "02_middle_bad.licel", shots=200, an_payload=[50, 60, 70, 80], pc_payload=[10, 20, 30, 40])
+    f3 = _write_o01_licel(tmp_path / "03_last.licel", shots=300, an_payload=[90, 100, 110, 120], pc_payload=[100, 200, 300, 400])
+    f2.write_bytes(f2.read_bytes()[:-8])
+
+    group_df = pd.DataFrame.from_records([
+        {"filepath": str(f1), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:00:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:05:00Z")},
+        {"filepath": str(f2), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:05:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:10:00Z")},
+        {"filepath": str(f3), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:10:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:15:00Z")},
+    ])
+    monkeypatch.setattr(processing, "fetch_group_weather", lambda *_args: _weather_data())
+    session_id = "spu_20240101-0000Z_20240101-0015Z"
+    result = processing.process_session_group(
+        session_id, group_df, _o01_processing_config(tmp_path), logging.getLogger("test.o01.trunc"),
+    )
+    assert result.status is ExecutionStatus.OK, result.cause
+    assert result.metadata["file_count"] == 2
+    assert result.metadata["rejected_file_count"] == 1
+    with xr.open_dataset(result.output_path, cache=False) as ds:
+        validate_level0_contract(ds)
+        np.testing.assert_array_equal(ds["Raw_Data_Start_Time"].values[:, 0], np.array([0, 600], dtype=np.int32))
+        np.testing.assert_array_equal(ds["Raw_Data_Stop_Time"].values[:, 0], np.array([300, 900], dtype=np.int32))
+        np.testing.assert_array_equal(ds["Laser_Shots"].values[:, 1], np.array([100, 300], dtype=np.int32))
+        np.testing.assert_array_equal(
+            ds["Raw_Lidar_Data"].isel(channels=1).values,
+            np.array([[1, 2, 3, 4], [100, 200, 300, 400]], dtype=np.float64),
+        )
+        assert "02_middle_bad.licel" not in str(ds.attrs["Source_Files"])
+        assert int(ds.attrs["Source_File_Count"]) == 2
+
+
+def test_o01_duplicate_basenames_in_distinct_folders_preserve_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from milgrau.level0 import processing
+    from milgrau.operations import ExecutionStatus
+
+    f1 = _write_o01_licel(tmp_path / "dir_b" / "same.licel", shots=100, an_payload=[10, 20, 30, 40], pc_payload=[1, 2, 3, 4])
+    f2 = _write_o01_licel(tmp_path / "dir_a" / "same.licel", shots=200, an_payload=[50, 60, 70, 80], pc_payload=[9, 8, 7, 6])
+
+    group_df = pd.DataFrame.from_records([
+        {"filepath": str(f1), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:00:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:05:00Z")},
+        {"filepath": str(f2), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:05:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:10:00Z")},
+    ])
+    monkeypatch.setattr(processing, "fetch_group_weather", lambda *_args: _weather_data())
+    result = processing.process_session_group(
+        SESSION_ID, group_df, _o01_processing_config(tmp_path), logging.getLogger("test.o01.dup"),
+    )
+    assert result.status is ExecutionStatus.OK, result.cause
+    with xr.open_dataset(result.output_path, cache=False) as ds:
+        validate_level0_contract(ds)
+        np.testing.assert_array_equal(ds["Raw_Data_Start_Time"].values[:, 0], np.array([0, 300], dtype=np.int32))
+        np.testing.assert_array_equal(ds["Laser_Shots"].values[:, 1], np.array([100, 200], dtype=np.int32))
+        np.testing.assert_array_equal(
+            ds["Raw_Lidar_Data"].isel(channels=1).values,
+            np.array([[1, 2, 3, 4], [9, 8, 7, 6]], dtype=np.float64),
+        )
+
+
+def test_o01_dark_current_and_scc_derivative_preserve_signal_time_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    from milgrau.level0 import processing
+    from milgrau.operations import ExecutionStatus
+
+    m1 = _write_o01_licel(tmp_path / "z_meas_00.licel", shots=100, an_payload=[10, 20, 30, 40], pc_payload=[1, 2, 3, 4])
+    m2 = _write_o01_licel(tmp_path / "b_meas_05_bad.licel", shots=200, an_payload=[50, 60, 70, 80], pc_payload=[10, 20, 30, 40])
+    m3 = _write_o01_licel(tmp_path / "a_meas_10.licel", shots=300, an_payload=[90, 100, 110, 120], pc_payload=[100, 200, 300, 400])
+    m2.write_bytes(m2.read_bytes()[:-8])
+
+    d1 = _write_o01_licel(tmp_path / "z_dark_30.licel", shots=50, an_payload=[1, 1, 1, 1], pc_payload=[2, 2, 2, 2])
+    d2 = _write_o01_licel(tmp_path / "b_dark_35_bad.licel", shots=60, an_payload=[3, 3, 3, 3], pc_payload=[4, 4, 4, 4])
+    d3 = _write_o01_licel(tmp_path / "a_dark_40.licel", shots=80, an_payload=[5, 5, 5, 5], pc_payload=[8, 8, 8, 8])
+    d2.write_bytes(d2.read_bytes()[:-8])
+
+    group_df = pd.DataFrame.from_records([
+        {"filepath": str(m1), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:00:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:05:00Z"), "association_method": "measurement", "dark_current_association_delta_hours": np.nan},
+        {"filepath": str(m2), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:05:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:10:00Z"), "association_method": "measurement", "dark_current_association_delta_hours": np.nan},
+        {"filepath": str(m3), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:10:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:15:00Z"), "association_method": "measurement", "dark_current_association_delta_hours": np.nan},
+        {"filepath": str(d1), "meas_type": "dark_current", "start_time_utc": pd.Timestamp("2023-12-31T23:30:00Z"), "stop_time": pd.Timestamp("2023-12-31T23:35:00Z"), "association_method": "nearest_session", "dark_current_association_delta_hours": 0.5},
+        {"filepath": str(d2), "meas_type": "dark_current", "start_time_utc": pd.Timestamp("2023-12-31T23:35:00Z"), "stop_time": pd.Timestamp("2023-12-31T23:40:00Z"), "association_method": "nearest_session", "dark_current_association_delta_hours": 0.4},
+        {"filepath": str(d3), "meas_type": "dark_current", "start_time_utc": pd.Timestamp("2023-12-31T23:40:00Z"), "stop_time": pd.Timestamp("2023-12-31T23:45:00Z"), "association_method": "nearest_session", "dark_current_association_delta_hours": 0.3},
+    ])
+    monkeypatch.setattr(processing, "fetch_group_weather", lambda *_args: _weather_data())
+    session_id = "spu_20240101-0000Z_20240101-0015Z"
+    result = processing.process_session_group(
+        session_id,
+        group_df,
+        _o01_processing_config(tmp_path, enable_scc=True),
+        logging.getLogger("test.o01.dark_scc"),
+    )
+    assert result.status is ExecutionStatus.OK, result.cause
+    assert result.metadata["scc_export_count"] == 1
+
+    with xr.open_dataset(result.output_path, cache=False) as ds:
+        validate_level0_contract(ds)
+        np.testing.assert_array_equal(ds["Raw_Bck_Start_Time"].values[:, 0], np.array([0, 600], dtype=np.int32))
+        np.testing.assert_allclose(ds["Background_Laser_Shots"].values[:, 1], np.array([50.0, 80.0]))
+        np.testing.assert_array_equal(
+            ds["Background_Profile"].isel(channels=1).values,
+            np.array([[2, 2, 2, 2], [8, 8, 8, 8]], dtype=np.float64),
+        )
+        assert int(ds.attrs["Dark_Current_Source_File_Count"]) == 2
+        assert "b_dark_35_bad.licel" not in str(ds.attrs["Dark_Current_Source_Files"])
+        assert "b_dark_35_bad.licel" not in str(ds.attrs["Source_Files"])
+        assert "b_meas_05_bad.licel" not in str(ds.attrs["Source_Files"])
+
+    scc_dir = Path(str(result.metadata["scc_export_paths"]))
+    manifest = json.loads((scc_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["source_measurement_files"] == ["z_meas_00.licel", "a_meas_10.licel"]
+    assert manifest["source_profile_indices"] == [0, 1]
+    scc_nc = scc_dir / f"{manifest['measurement_id']}.nc"
+    with xr.open_dataset(scc_nc, cache=False) as scc_ds:
+        validate_level0_contract(scc_ds)
+        np.testing.assert_array_equal(scc_ds["Raw_Data_Start_Time"].values[:, 0], np.array([0, 600], dtype=np.int32))
+        np.testing.assert_array_equal(scc_ds["Laser_Shots"].values[:, 1], np.array([100, 300], dtype=np.int32))
+        np.testing.assert_array_equal(
+            scc_ds["Raw_Lidar_Data"].isel(channels=1).values,
+            np.array([[1, 2, 3, 4], [100, 200, 300, 400]], dtype=np.float64),
+        )
+        np.testing.assert_array_equal(scc_ds["Raw_Bck_Start_Time"].values[:, 0], np.array([0, 600], dtype=np.int32))
+        np.testing.assert_allclose(scc_ds["Background_Laser_Shots"].values[:, 1], np.array([50.0, 80.0]))
+
+
+def test_o02_level0_atomic_publish_preserves_previous_file_on_provenance_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from milgrau.level0 import processing
+    from milgrau.operations import ExecutionStatus
+    from milgrau.provenance import file_sha256, netcdf_provenance_is_complete
+
+    f1 = _write_o01_licel(tmp_path / "m1.licel", shots=100, an_payload=[10, 20, 30, 40], pc_payload=[1, 2, 3, 4])
+    group_df = pd.DataFrame.from_records([
+        {"filepath": str(f1), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:00:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:05:00Z")},
+    ])
+    config = _o01_processing_config(tmp_path)
+    monkeypatch.setattr(processing, "fetch_group_weather", lambda *_args: _weather_data())
+
+    first = processing.process_session_group(
+        SESSION_ID, group_df, config, logging.getLogger("test.o02.ok"),
+    )
+    assert first.status is ExecutionStatus.OK, first.cause
+    assert first.output_path is not None and first.output_path.is_file()
+    baseline_sha = file_sha256(first.output_path)
+    assert netcdf_provenance_is_complete(first.output_path)
+
+    def fail_provenance(*_args, **_kwargs):
+        raise OSError("injected provenance failure")
+
+    monkeypatch.setattr(processing, "write_netcdf_provenance", fail_provenance)
+    second = processing.process_session_group(
+        SESSION_ID, group_df, config, logging.getLogger("test.o02.fail"),
+    )
+    assert second.status is ExecutionStatus.ERROR
+    assert file_sha256(first.output_path) == baseline_sha
+    assert netcdf_provenance_is_complete(first.output_path)
+    assert not list(first.output_path.parent.glob("*.tmp.nc"))
+
+
+def test_o02_build_level0_netcdf_preserves_previous_file_on_write_failure(tmp_path: Path) -> None:
+    from milgrau.provenance import file_sha256
+
+    output_path = tmp_path / "existing_L0.nc"
+    build_level0_netcdf(
+        str(output_path), SESSION_ID, _lidar_data(), _group_df(tmp_path, False),
+        _weather_data(), _config(), logging.getLogger("test.o02.direct.ok"),
+    )
+    baseline_sha = file_sha256(output_path)
+
+    bad_config = _config()
+    bad_config["_resolved_station"]["channel_ids"] = {"532.AN": 722}
+    with pytest.raises(RuntimeError, match="no SCC channel ID"):
+        build_level0_netcdf(
+            str(output_path), SESSION_ID, _lidar_data(), _group_df(tmp_path, False),
+            _weather_data(), bad_config, logging.getLogger("test.o02.direct.fail"),
+        )
+    assert file_sha256(output_path) == baseline_sha
+    assert not list(tmp_path.glob("*.tmp.nc"))

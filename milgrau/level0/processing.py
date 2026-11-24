@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -12,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from milgrau.config.station import resolve_station_context, select_lidar_channels
+from milgrau.incremental import stage_provenance_attrs
 from milgrau.io.filesystem import ensure_directories
 from milgrau.io.licel import parse_licel_group
 from milgrau.io.logging_utils import bind_log_context
@@ -117,6 +119,23 @@ def fetch_group_weather(group_df: pd.DataFrame, config: Mapping[str, Any], logge
     }
 
 
+def _sort_profile_rows(rows: pd.DataFrame) -> pd.DataFrame:
+    """Sort profile rows deterministically by UTC start time and exact path."""
+    if rows.empty:
+        return rows.copy()
+    sort_cols = ["start_time_utc", "filepath"] if "filepath" in rows.columns else ["start_time_utc"]
+    return rows.sort_values(sort_cols, kind="mergesort")
+
+
+def _unlink_quietly(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _annotate_solar_context(
     group_df: pd.DataFrame,
     config: Mapping[str, Any],
@@ -128,7 +147,7 @@ def _annotate_solar_context(
     if measurement_rows.empty:
         raise ValueError("Solar context requires at least one measurement row.")
 
-    measurement_rows = measurement_rows.sort_values("start_time_utc")
+    measurement_rows = _sort_profile_rows(measurement_rows)
     starts = pd.to_datetime(measurement_rows["start_time_utc"], utc=True)
     stops = pd.to_datetime(measurement_rows["stop_time"], utc=True)
     midpoint = starts + (stops - starts) / 2
@@ -236,6 +255,11 @@ def _select_lidar_profiles(
     if "laser_shots" in lidar_data:
         shots = np.asarray(lidar_data["laser_shots"])
         result["laser_shots"] = shots[indices, :]
+    if "accepted_files" in lidar_data:
+        accepted = list(lidar_data["accepted_files"])
+        result["accepted_files"] = [accepted[int(idx)] for idx in indices]
+    if "accepted_indices" in lidar_data:
+        result["accepted_indices"] = list(range(len(indices)))
     return result
 
 
@@ -261,7 +285,7 @@ def _regime_group_df(
     if measurement_rows.empty:
         raise ValueError(f"Solar regime {regime_value!r} has no measurement rows.")
 
-    measurement_rows = measurement_rows.sort_values("start_time_utc")
+    measurement_rows = _sort_profile_rows(measurement_rows)
     indices = pd.to_numeric(
         measurement_rows["_profile_index"], errors="raise"
     ).astype(np.int64).to_numpy()
@@ -508,6 +532,7 @@ def process_session_group(
     out_dir = netcdf_path.parent
     stage = "level0.measurements"
     files_meas: list[str] = []
+    staging_path: Path | None = None
     try:
         if scc_only:
             from milgrau.level0.libids import _primary_output_satisfies_contract
@@ -519,9 +544,14 @@ def process_session_group(
                     "Cannot SCC-only re-export: no valid canonical L0 exists "
                     f"at {netcdf_path}."
                 )
-        df_meas = group_df[group_df["meas_type"] == "measurements"]
+        raw_stage_inputs = [
+            str(value)
+            for value in group_df["filepath"].dropna().tolist()
+        ] if "filepath" in group_df else []
+        df_meas = group_df[group_df["meas_type"] == "measurements"].copy()
+        df_other = group_df[group_df["meas_type"] != "measurements"].copy()
         if not df_meas.empty:
-            df_meas = df_meas.sort_values("start_time_utc")
+            df_meas = _sort_profile_rows(df_meas).reset_index(drop=True)
         files_meas = df_meas["filepath"].tolist()
         if not files_meas:
             return ExecutionResult.skipped(
@@ -541,8 +571,31 @@ def process_session_group(
                 output_path=netcdf_path,
                 metadata={"pipeline": "L0", "session_id": session_id},
             )
+        accepted_indices = lidar_data_tensors.get("accepted_indices")
+        rejected_files = list(lidar_data_tensors.get("rejected_files", []))
+        if accepted_indices is not None:
+            first_tensor = np.asarray(next(iter(lidar_data_tensors["tensors"].values())))
+            if len(accepted_indices) != int(first_tensor.shape[0]):
+                raise ValueError(
+                    f"Parsed Licel identity mismatch: {len(accepted_indices)} accepted indices "
+                    f"for {first_tensor.shape[0]} tensor profiles."
+                )
+            df_meas = df_meas.iloc[accepted_indices].reset_index(drop=True)
+            files_meas = df_meas["filepath"].tolist()
+            group_df = pd.concat([df_meas, df_other], ignore_index=True)
+        else:
+            group_df = pd.concat([df_meas, df_other], ignore_index=True)
+        if rejected_files:
+            parse_logger.warning(
+                "rejected %d/%d measurement file(s) during Licel binary parse",
+                len(rejected_files),
+                len(files_meas) + len(rejected_files),
+            )
         parse_logger.debug(
-            "files=%d | channels=%d", len(files_meas), len(lidar_data_tensors.get("channels", []))
+            "files=%d | rejected=%d | channels=%d",
+            len(files_meas),
+            len(rejected_files),
+            len(lidar_data_tensors.get("channels", [])),
         )
         stage = "level0.solar"
         group_df = _annotate_solar_context(group_df, config)
@@ -556,8 +609,9 @@ def process_session_group(
             stage = "level0.write"
             ensure_directories(out_dir)
             primary_config = _internal_level0_config(effective_config)
+            staging_path = out_dir / f".{netcdf_path.name}.{os.getpid()}.tmp.nc"
             build_level0_netcdf(
-                netcdf_path=str(netcdf_path),
+                netcdf_path=str(staging_path),
                 session_id=session_id,
                 lidar_data=lidar_data_tensors,
                 group_df=group_df,
@@ -565,7 +619,17 @@ def process_session_group(
                 config=primary_config,
                 logger=bind_log_context(logger, stage="write"),
             )
-            provenance_attrs = write_netcdf_provenance(netcdf_path, primary_config)
+            provenance_attrs = write_netcdf_provenance(
+                staging_path,
+                primary_config,
+                extra_attrs=stage_provenance_attrs(
+                    "level0",
+                    primary_config,
+                    input_paths=raw_stage_inputs,
+                ),
+            )
+            os.replace(staging_path, netcdf_path)
+            staging_path = None
             bind_log_context(logger, stage="provenance").debug(
                 "MILGRAU=%s | config=%s | station=%s | profile=%s | calibration=%s",
                 provenance_attrs.get("software_version", "-"),
@@ -597,6 +661,7 @@ def process_session_group(
             "pipeline": "L0",
             "session_id": session_id,
             "file_count": len(files_meas),
+            "rejected_file_count": len(rejected_files),
             "level0_channel_count": len(lidar_data_tensors.get("channels", [])),
         }
         if scc_error is not None:
@@ -637,3 +702,5 @@ def process_session_group(
             duration_seconds=time.perf_counter() - started_at,
             metadata={"pipeline": "L0", "session_id": session_id},
         )
+    finally:
+        _unlink_quietly(staging_path)

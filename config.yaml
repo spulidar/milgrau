@@ -41,6 +41,7 @@ processing:
 level0:
   acquisition_qa:
     laser_shot_tolerance_fraction: 0.002
+    laser_shot_min_tolerance: 1
     licel_header_time_jitter_s: 1.0
   session:
     # Continuity tolerance between one Licel file stop and the next measurement

@@ -11,7 +11,7 @@ import milgrau.level0.quality as quality
 from milgrau.level0.quality import filter_laser_shots
 
 
-QA = {"tolerance_fraction": 0.002, "header_time_jitter_s": 1.0}
+QA = {"tolerance_fraction": 0.002, "min_shot_tolerance": 1, "header_time_jitter_s": 1.0}
 
 
 def _row(
@@ -47,7 +47,7 @@ def test_dark_current_uses_same_shot_tolerance_as_measurements() -> None:
 
     assert set(good["filepath"]) == {"m1", "m2", "d1", "d2"}
     dark = good[good["meas_type"] == "dark_current"]
-    assert set(dark["qa_nominal_duration_s"]) == {30.0}
+    assert list(dark["qa_nominal_duration_s"]) == pytest.approx([30.01, 30.01])
 
 
 def test_one_second_header_jitter_is_accepted_and_marked_for_scc_normalization() -> None:
@@ -108,6 +108,7 @@ def test_header_jitter_tolerance_is_not_hardcoded() -> None:
         df,
         logging.getLogger("test"),
         tolerance_fraction=0.002,
+        min_shot_tolerance=1,
         header_time_jitter_s=0.5,
     )
 
@@ -189,3 +190,50 @@ def test_large_physical_vs_header_duration_discrepancy_stays_rejected() -> None:
     good = filter_laser_shots(rows, logging.getLogger("test"), **QA)
 
     assert good["filepath"].tolist() == ["/raw/valid.licel"]
+
+
+def test_zero_second_header_duration_accepted_only_within_jitter() -> None:
+    short_rows = pd.DataFrame([
+        _row(filepath="/raw/short_zero.licel", meas_type="measurements", nshots=10, laser_freq=20, duration=0.0),
+        _row(filepath="/raw/short_one.licel", meas_type="measurements", nshots=10, laser_freq=20, duration=1.0),
+        _row(filepath="/raw/short_neg.licel", meas_type="measurements", nshots=10, laser_freq=20, duration=-1.0),
+    ])
+    good_short = filter_laser_shots(short_rows, logging.getLogger("test"), **QA)
+    assert good_short["filepath"].tolist() == ["/raw/short_zero.licel", "/raw/short_one.licel"]
+    assert good_short.loc[good_short["filepath"] == "/raw/short_zero.licel", "qa_header_duration_adjustment_s"].iloc[0] == pytest.approx(0.5)
+
+    long_rows = pd.DataFrame([
+        _row(filepath="/raw/long_ok.licel", meas_type="measurements", nshots=3000, laser_freq=100, duration=30.0),
+        _row(filepath="/raw/long_zero.licel", meas_type="measurements", nshots=3000, laser_freq=100, duration=0.0),
+    ])
+    good_long = filter_laser_shots(long_rows, logging.getLogger("test"), **QA)
+    assert good_long["filepath"].tolist() == ["/raw/long_ok.licel"]
+
+
+def test_min_shot_tolerance_controls_discrete_short_acquisition_jitter() -> None:
+    short_rows = pd.DataFrame([
+        _row(filepath="s10a", meas_type="measurements", nshots=10, laser_freq=20, duration=1.0),
+        _row(filepath="s10b", meas_type="measurements", nshots=10, laser_freq=20, duration=1.0),
+        _row(filepath="s11", meas_type="measurements", nshots=11, laser_freq=20, duration=1.0),
+        _row(filepath="s09", meas_type="measurements", nshots=9, laser_freq=20, duration=1.0),
+        _row(filepath="s12", meas_type="measurements", nshots=12, laser_freq=20, duration=1.0),
+    ])
+    good_tol1 = filter_laser_shots(short_rows, logging.getLogger("test"), **QA)
+    assert good_tol1["filepath"].tolist() == ["s10a", "s10b", "s11", "s09"]
+
+    good_tol0 = filter_laser_shots(
+        short_rows,
+        logging.getLogger("test"),
+        tolerance_fraction=0.002,
+        min_shot_tolerance=0,
+        header_time_jitter_s=1.0,
+    )
+    assert good_tol0["filepath"].tolist() == ["s10a", "s10b"]
+
+    long_rows = pd.DataFrame([
+        _row(filepath="l3000", meas_type="measurements", nshots=3000, laser_freq=100, duration=30.0),
+        _row(filepath="l3005", meas_type="measurements", nshots=3005, laser_freq=100, duration=30.0),
+        _row(filepath="l3006", meas_type="measurements", nshots=3006, laser_freq=100, duration=30.0),
+    ])
+    good_long = filter_laser_shots(long_rows, logging.getLogger("test"), **QA)
+    assert good_long["filepath"].tolist() == ["l3000", "l3005"]

@@ -180,8 +180,8 @@ def build_solar_segments(
         raise ValueError("Solar segmentation requires equal start/stop/regime lengths.")
     if not starts.is_monotonic_increasing:
         raise ValueError("Solar segmentation requires chronologically ordered profiles.")
-    if np.any(stops.asi8 <= starts.asi8):
-        raise ValueError("Every profile stop time must be later than its start time.")
+    if np.any(stops.asi8 < starts.asi8):
+        raise ValueError("Every profile stop time must not precede its start time.")
     invalid = sorted(set(regime_values) - {"day", "night"})
     if invalid:
         raise ValueError(f"Unsupported solar regime value(s): {invalid}")

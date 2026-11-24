@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from numbers import Real
+from numbers import Integral, Real
 from typing import Any, Mapping
 
 import numpy as np
@@ -30,6 +30,7 @@ class RawDiscoveryConfig:
 @dataclass(frozen=True, slots=True)
 class AcquisitionQaConfig:
     laser_shot_tolerance_fraction: float
+    laser_shot_min_tolerance: int
     licel_header_time_jitter_s: float
 
 
@@ -90,6 +91,15 @@ def _finite(value: Any, label: str, *, positive: bool = False, nonnegative: bool
         raise Level0ConfigurationError(f"Configuration {label} must be positive.")
     if nonnegative and number < 0.0:
         raise Level0ConfigurationError(f"Configuration {label} must be non-negative.")
+    return number
+
+
+def _nonnegative_int(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise Level0ConfigurationError(f"Configuration {label} must be a non-negative integer.")
+    number = int(value)
+    if number < 0:
+        raise Level0ConfigurationError(f"Configuration {label} must be a non-negative integer.")
     return number
 
 
@@ -173,7 +183,11 @@ def resolve_level0_config(config: Mapping[str, Any]) -> Level0Config:
         "level0",
     )
     acquisition = _mapping(level0["acquisition_qa"], "level0.acquisition_qa")
-    _exact_keys(acquisition, {"laser_shot_tolerance_fraction", "licel_header_time_jitter_s"}, "level0.acquisition_qa")
+    _exact_keys(
+        acquisition,
+        {"laser_shot_tolerance_fraction", "laser_shot_min_tolerance", "licel_header_time_jitter_s"},
+        "level0.acquisition_qa",
+    )
     shot_tolerance = _finite(
         acquisition["laser_shot_tolerance_fraction"],
         "level0.acquisition_qa.laser_shot_tolerance_fraction",
@@ -183,6 +197,10 @@ def resolve_level0_config(config: Mapping[str, Any]) -> Level0Config:
         raise Level0ConfigurationError(
             "Configuration level0.acquisition_qa.laser_shot_tolerance_fraction must be < 1."
         )
+    min_shot_tolerance = _nonnegative_int(
+        acquisition["laser_shot_min_tolerance"],
+        "level0.acquisition_qa.laser_shot_min_tolerance",
+    )
     header_jitter = _finite(
         acquisition["licel_header_time_jitter_s"],
         "level0.acquisition_qa.licel_header_time_jitter_s",
@@ -221,7 +239,7 @@ def resolve_level0_config(config: Mapping[str, Any]) -> Level0Config:
     return Level0Config(
         directories=directories,
         discovery=discovery,
-        acquisition_qa=AcquisitionQaConfig(shot_tolerance, header_jitter),
+        acquisition_qa=AcquisitionQaConfig(shot_tolerance, min_shot_tolerance, header_jitter),
         session=SessionConfig(max_gap_seconds),
         solar_regime=SolarRegimeConfig(solar_threshold),
         dark_current=DarkCurrentConfig(max_association_hours),

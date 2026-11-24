@@ -33,6 +33,7 @@ def _minimal_config() -> dict:
         "level0": {
             "acquisition_qa": {
                 "laser_shot_tolerance_fraction": 0.002,
+                "laser_shot_min_tolerance": 1,
                 "licel_header_time_jitter_s": 1.0,
             },
             "session": {"max_gap_seconds": 1800.0},
@@ -56,6 +57,7 @@ def test_repository_level0_recipe_is_explicit() -> None:
     assert resolved.discovery.raw_scan_ignore_dirs == ()
     assert resolved.discovery.quarantine_dir == "quarantine"
     assert resolved.acquisition_qa.laser_shot_tolerance_fraction == 0.002
+    assert resolved.acquisition_qa.laser_shot_min_tolerance == 1
     assert resolved.acquisition_qa.licel_header_time_jitter_s == 1.0
     assert resolved.session.max_gap_seconds == 1800.0
     assert resolved.solar_regime.day_night_threshold_deg == -3.0
@@ -74,6 +76,12 @@ def test_level0_recipe_rejects_missing_and_unknown_fields() -> None:
     unknown["level0"]["surface_weather"]["fallback_temperature_c"] = 25.0
     with pytest.raises(Level0ConfigurationError, match="unknown"):
         resolve_level0_config(unknown)
+
+    for bad_value in (-1, True, 1.5):
+        invalid_min_shots = _minimal_config()
+        invalid_min_shots["level0"]["acquisition_qa"]["laser_shot_min_tolerance"] = bad_value
+        with pytest.raises(Level0ConfigurationError, match="laser_shot_min_tolerance"):
+            resolve_level0_config(invalid_min_shots)
 
 
 def test_level0_requires_all_productive_directories() -> None:

@@ -176,6 +176,14 @@ def _scc_output_satisfies_context(
         return False
 
 
+def _dataset_satisfies_level0_contract(ds: xr.Dataset) -> bool:
+    try:
+        validate_level0_contract(ds)
+        return True
+    except Exception:
+        return False
+
+
 def _level0_is_current(
     session_id: str,
     group_df,
@@ -188,7 +196,8 @@ def _level0_is_current(
         output,
         inputs,
         config=config,
-        integrity_check=_primary_output_satisfies_contract,
+        stage="level0",
+        open_dataset_check=_dataset_satisfies_level0_contract,
     )
     # A published/cached SCC derivative has its own independent lifetime.
     # It must never make a canonical Level 0 session stale.
@@ -324,6 +333,7 @@ def process_level_0(
             raw_group,
             group_logger,
             tolerance_fraction=level0_config.acquisition_qa.laser_shot_tolerance_fraction,
+            min_shot_tolerance=level0_config.acquisition_qa.laser_shot_min_tolerance,
             header_time_jitter_s=level0_config.acquisition_qa.licel_header_time_jitter_s,
         )
         if group_df.empty:

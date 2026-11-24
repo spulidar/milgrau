@@ -69,6 +69,24 @@ def test_read_licel_header_keeps_legacy_global_shot_fallback(tmp_path: Path) -> 
     assert laser_freq == 20
 
 
+def test_read_licel_header_resolves_rate_for_active_laser_used(tmp_path: Path) -> None:
+    channels = [
+        {"active": 1, "is_pc": 0, "laser_used": 2, "points": 4, "bin_width_m": 7.5, "wavelength": "532.0", "adc_bits": 12, "shots": 100, "adc_range_v": 0.5, "payload": [10, 20, 30, 40]},
+        {"active": 1, "is_pc": 1, "laser_used": 2, "points": 4, "bin_width_m": 7.5, "wavelength": "532.0", "adc_bits": 0, "shots": 100, "adc_range_v": 0.0, "payload": [1, 2, 3, 4]},
+    ]
+    path = _write_synthetic_licel_file(tmp_path / "laser2.licel", n_shots=100, laser_freq=10, channels=channels)
+    # Rewrite global header line 3 with Rate1=10 and Rate2=20.
+    raw_bytes = path.read_bytes()
+    updated = raw_bytes.replace(b"1 10 0 0 2\n", b"0 10 100 20 2\n", 1)
+    path.write_bytes(updated)
+
+    _, _, _, n_shots, laser_freq = read_licel_header(str(path), logger=logging.getLogger("test"))
+    assert n_shots == 100
+    assert laser_freq == 20
+    parsed = parse_single_licel_file(str(path))
+    assert parsed["laser_freq"] == 20
+
+
 def test_read_licel_header_contains_expected_io_failure(tmp_path: Path) -> None:
     missing = tmp_path / "missing.licel"
     assert read_licel_header(str(missing), logger=logging.getLogger("test")) == (None, None, None, None, None)
@@ -173,3 +191,39 @@ def test_licel_parse_count_is_debug_not_info(
     records = [record for record in caplog.records if "Parsing 1 raw binary files" in record.getMessage()]
     assert len(records) == 1
     assert records[0].levelno == logging.DEBUG
+
+
+def test_parse_licel_group_preserves_caller_order_and_identities(tmp_path: Path) -> None:
+    first = _write_synthetic_licel_file(tmp_path / "z_first.licel", n_shots=100)
+    second = _write_synthetic_licel_file(tmp_path / "a_middle.licel", n_shots=200)
+    third = _write_synthetic_licel_file(tmp_path / "m_last.licel", n_shots=300)
+
+    ordered = [str(first), str(second), str(third)]
+    parsed = parse_licel_group(ordered, logging.getLogger("test.licel.order"))
+
+    np.testing.assert_array_equal(
+        parsed["laser_shots"],
+        np.array([[100, 100], [200, 200], [300, 300]], dtype=np.int32),
+    )
+    assert parsed["accepted_files"] == ordered
+    assert parsed["accepted_indices"] == [0, 1, 2]
+    assert parsed["rejected_files"] == []
+
+
+def test_parse_licel_group_tracks_accepted_and_rejected_on_truncated_middle(tmp_path: Path) -> None:
+    first = _write_synthetic_licel_file(tmp_path / "01_first.licel", n_shots=100)
+    middle = _write_synthetic_licel_file(tmp_path / "02_middle.licel", n_shots=200)
+    third = _write_synthetic_licel_file(tmp_path / "03_third.licel", n_shots=300)
+    # Truncate the middle binary payload so parsing fails cleanly.
+    middle.write_bytes(middle.read_bytes()[:-8])
+
+    parsed = parse_licel_group([str(first), str(middle), str(third)], logging.getLogger("test.licel.trunc"))
+
+    np.testing.assert_array_equal(
+        parsed["laser_shots"],
+        np.array([[100, 100], [300, 300]], dtype=np.int32),
+    )
+    assert parsed["accepted_files"] == [str(first), str(third)]
+    assert parsed["accepted_indices"] == [0, 2]
+    assert len(parsed["rejected_files"]) == 1
+    assert parsed["rejected_files"][0]["filepath"] == str(middle)

@@ -320,7 +320,7 @@ def test_scientific_level0_succeeds_when_optional_scc_export_fails(
         processing, "build_level0_netcdf",
         lambda **kwargs: Path(kwargs["netcdf_path"]).write_bytes(scientific_bytes),
     )
-    monkeypatch.setattr(processing, "write_netcdf_provenance", lambda *_: {})
+    monkeypatch.setattr(processing, "write_netcdf_provenance", lambda *_args, **_kwargs: {})
     def fail_scc(**_):
         raise RuntimeError("simulated optional SCC export failure")
 

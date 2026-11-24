@@ -50,3 +50,21 @@ def test_build_solar_segments_keeps_repeated_day_periods_distinct() -> None:
     assert [segment.segment_id for segment in segments] == ["seg00", "seg01", "seg02"]
     assert segments[1].start_time_utc == starts[1]
     assert segments[1].end_time_utc == stops[2]
+
+
+def test_build_solar_segments_allows_quantized_zero_duration_and_rejects_negative() -> None:
+    import pytest
+
+    starts = pd.to_datetime(["2015-12-18T12:00:00Z", "2015-12-18T12:00:01Z"], utc=True)
+    stops = pd.to_datetime(["2015-12-18T12:00:00Z", "2015-12-18T12:00:02Z"], utc=True)
+    regimes = np.array(["day", "day"], dtype=object)
+
+    labels, segments = build_solar_segments(starts, stops, regimes)
+    assert labels.tolist() == ["seg00", "seg00"]
+    assert len(segments) == 1
+    assert segments[0].start_time_utc == starts[0]
+    assert segments[0].end_time_utc == stops[1]
+
+    reversed_stops = pd.to_datetime(["2015-12-18T11:59:59Z", "2015-12-18T12:00:02Z"], utc=True)
+    with pytest.raises(ValueError, match="not precede"):
+        build_solar_segments(starts, reversed_stops, regimes)

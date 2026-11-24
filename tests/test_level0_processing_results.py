@@ -116,7 +116,7 @@ def test_failed_scc_staging_does_not_invalidate_written_scientific_l0(
         processing, "build_level0_netcdf",
         lambda **kwargs: Path(kwargs["netcdf_path"]).write_bytes(b"canonical"),
     )
-    monkeypatch.setattr(processing, "write_netcdf_provenance", lambda *_: {})
+    monkeypatch.setattr(processing, "write_netcdf_provenance", lambda *_args, **_kwargs: {})
     def broken_staging(**kwargs):
         raise ValueError("artificial packet collision")
     monkeypatch.setattr(processing, "_write_scc_exports", broken_staging)

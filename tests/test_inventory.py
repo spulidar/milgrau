@@ -42,6 +42,7 @@ def _config(*, max_gap_seconds: float = 1800.0, max_association_hours: float = 1
         "level0": {
             "acquisition_qa": {
                 "laser_shot_tolerance_fraction": 0.002,
+                "laser_shot_min_tolerance": 1,
                 "licel_header_time_jitter_s": 1.0,
             },
             "session": {"max_gap_seconds": max_gap_seconds},
