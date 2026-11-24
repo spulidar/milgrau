@@ -127,14 +127,15 @@ The initial Phase 12.4 only implemented single-ID upload. In Phase 12.7,
 the explicit `upload --confirm` command now supports a **sequential batch**
 of all pending local packages. Local integrity preflight covers the whole
 batch before any network work. By default, pre-existing remote IDs are
-**skipped without deletion or journal ownership claims**. Only
-`upload --confirm --replace-existing` authorizes a batch to replace
-remote-existing IDs without requiring original-data backups when `--confirm` is passed. A failed,
-interrupted or uncertain operation stops subsequent IDs; partial successes
-remain recorded in the durable journal, and no network POST is retried
-automatically. A final summary reports submitted, replaced, identical,
-skipped, failed and unprocessed counts. Single `--id` operations remain
-available and are the required first live replacement test.
+**skipped without deletion or journal ownership claims**. Only `upload --confirm --replace-existing` authorizes a batch to replace
+remote-existing IDs, and **verified pre-replacement backup is mandatory in batch
+mode and enabled by default for single-ID replacements**. Skipping remote backup
+requires an explicit single-ID waiver (`--id ID --replace-existing --confirm
+--skip-backup`). A failed, interrupted or uncertain operation stops subsequent
+IDs; partial successes remain recorded in the durable journal, and no network
+POST is retried automatically. A final summary reports submitted, replaced,
+identical, skipped, failed and unprocessed counts. Single `--id` operations
+remain available and are the required first live replacement test.
 
 For a current operator workflow and exact runbook, read
 [batch submission and first replacement test](scc_batch_operator_guide.md).
@@ -187,32 +188,36 @@ into persistent state, but never modifies the server:
 milgrau-scc status --id 20240913spu1549 --remote --backup
 ```
 
-Remote backup is optional when the operator uses `--replace-existing --confirm`.
-Skipping it may permanently destroy prior SCC inputs/results; the backup
-command remains a separate, repeatable read-only option.
-
-A replacement is never automatic. It requires precisely:
+Verified remote backup is **enabled by default** when using
+`--replace-existing --confirm`. To waive remote backup on a single ID when the
+prior remote archive is known to be unavailable, pass `--skip-backup`
+explicitly with `--id`:
 
 ```bash
+# Default safe replacement (downloads and verifies remote archive before DELETE):
 milgrau-scc upload --id 20240913spu1549 --replace-existing --confirm
+
+# Explicit single-ID no-backup waiver (never permitted in batch mode):
+milgrau-scc upload --id 20240913spu1549 --replace-existing --confirm --skip-backup
 ```
 
-**This command explicitly waives the backup requirement.** It is a
-destructive replacement operation; `--confirm` authorizes deletion of the
-existing SCC record after all safeguards. No other SCC records or related
-measurements are intentionally deleted.
+`--replace-existing --confirm` is a destructive replacement operation;
+`--confirm` authorizes deletion of the existing SCC record only after backup
+verification succeeds (or after an explicit single-ID `--skip-backup` waiver).
+No other SCC records or related measurements are intentionally deleted.
 
 The replacement workflow:
-1. Validate the complete pending package and its SHA-256 checksums.
+1. Validate the complete pending package and its SHA-256 checksums, and print
+   the execution plan of target IDs before remote mutations.
 2. Query SCC and reject queued/active processing or unexpected changes.
    An absent ID is not treated as a replacement.
-3. With `--replace-existing --confirm`, record the explicit no-backup waiver,
-   check the remote fingerprint and local hashes **before** beginning a new
-   journal revision. When an archive is requested separately, download and
-   verify the old raw NetCDF/ZIP, available remote products and external LR
-   into `.state/scc/archives/<Measurement_ID>/<timestamp>/`. If the archive
-   cannot be verified, the archived flow refuses deletion. An identical
-   verified archive is a no-op.
+3. By default, download and verify the old raw NetCDF/ZIP, available remote
+   products and external LR into
+   `.state/scc/archives/<Measurement_ID>/<timestamp>/`. If the archive cannot
+   be verified, deletion is refused. An identical verified archive is a no-op.
+   Only with an explicit single-ID `--skip-backup` waiver is the backup step
+   bypassed, recording the waiver and checking the remote fingerprint and local
+   hashes **before** beginning a new journal revision.
 4. Issue the guarded administrative DELETE with `not_delete_related` and
    confirm remote absence. POST the new packet with the **same ID** exactly
    once, then require authoritative API confirmation.

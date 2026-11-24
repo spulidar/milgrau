@@ -59,6 +59,7 @@ def _stubs(monkeypatch: pytest.MonkeyPatch, *, fail_submit=None):
     submitted = []
 
     def submit(config, path, client, *, replace_existing, skip_backup=False):
+        assert skip_backup is False, "Batch replacement must never silently skip verified backup."
         submitted.append((path.name, replace_existing))
         if path.name == fail_submit:
             raise RuntimeError("remote POST unknown")
@@ -261,7 +262,44 @@ def test_cli_routes_replace_existing_batch_opt_in(
     monkeypatch.setattr(cli, "_client", lambda _: Client(existing={ID1}))
     _stubs(monkeypatch)
     assert cli.main(["upload", "--confirm", "--replace-existing"]) == 0
-    assert "replaced=1" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Plan:" in out and "verified_backup" in out
+    assert "replaced=1" in out
+
+
+def test_cli_rejects_batch_skip_backup_and_defaults_single_id_to_verified_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    import milgrau.scc.workflow as workflow
+
+    config = _config(tmp_path)
+    monkeypatch.setattr(cli, "load_config", lambda: config)
+    monkeypatch.setattr(cli, "discover_pending", lambda *_args: [tmp_path / ID1])
+    monkeypatch.setattr(cli, "validate_upload_package", lambda path: _manifest(path.name))
+    monkeypatch.setattr(cli, "_client", lambda _: Client(existing={ID1}))
+
+    # Batch --skip-backup without --id must be rejected before any network call.
+    assert cli.main(["upload", "--confirm", "--replace-existing", "--skip-backup"]) == 1
+    assert "--skip-backup" in capsys.readouterr().err
+
+    calls: list[tuple[bool, bool]] = []
+
+    def fake_submit(_cfg, _path, _client, *, replace_existing=False, skip_backup=False):
+        calls.append((replace_existing, skip_backup))
+        return {"measurement_id": ID1, "remote_page": "https://scc.example.test/record/"}
+
+    monkeypatch.setattr(workflow, "submit", fake_submit)
+
+    # Default single-ID replacement enforces verified backup (skip_backup=False).
+    assert cli.main(["upload", "--id", ID1, "--confirm", "--replace-existing"]) == 0
+    out_default = capsys.readouterr().out
+    assert "Plan: 1 package" in out_default and "verified_backup" in out_default
+
+    # Explicit single-ID --skip-backup waiver passes skip_backup=True.
+    assert cli.main(["upload", "--id", ID1, "--confirm", "--replace-existing", "--skip-backup"]) == 0
+    out_waiver = capsys.readouterr().out
+    assert "skip_backup_waiver" in out_waiver
+    assert calls == [(True, False), (True, True)]
 
 
 def test_cli_batch_stops_and_returns_failure_on_unknown_remote_outcome(

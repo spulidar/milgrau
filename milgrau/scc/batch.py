@@ -52,9 +52,10 @@ def submit_batch(
 
     Default: submit absent valid IDs and skip remote-existing IDs without modifying
     their local journal. With replace_existing, invoke the same exact-ID,
-    explicitly confirmed no-backup replacement workflow as the single-upload
-    command. Invalid local packages are skipped; any operational error blocks
-    all subsequent IDs, including when the remote result is uncertain.
+    explicitly confirmed verified-backup replacement workflow as the single-upload
+    command (no batch backup waiver). Invalid local packages are skipped; any
+    operational error blocks all subsequent IDs, including when the remote result
+    is uncertain.
     """
     packages = sorted(packages, key=lambda path: path.name)
     report = BatchReport(total=len(packages))
@@ -85,6 +86,17 @@ def submit_batch(
         f"Preflight: {len(packages) - report.invalid}/{len(packages)} "
         "local packages valid; invalid IDs will be skipped."
     )
+    valid_ids = [path.name for path in packages if path.name not in invalid_ids]
+    if valid_ids:
+        plan_mode = (
+            "replace_existing(verified_backup)"
+            if replace_existing
+            else "upload_new_skip_existing"
+        )
+        report_line(
+            f"Plan: {len(valid_ids)} valid package(s) | mode={plan_mode} | "
+            f"ids={', '.join(valid_ids)}"
+        )
     root = state_root(config)
     for index, path in enumerate(packages, start=1):
         identity = path.name
@@ -119,7 +131,7 @@ def submit_batch(
             is_replacement = bool(existing is not None and replace_existing)
             if is_replacement:
                 result = submit(
-                    config, path, client, replace_existing=True, skip_backup=True,
+                    config, path, client, replace_existing=True, skip_backup=False,
                 )
             else:
                 result = submit(
@@ -130,7 +142,7 @@ def submit_batch(
                 report_line(f"{prefix}: IDENTICAL — remote measurement preserved.")
             elif is_replacement:
                 report.replaced += 1
-                report_line(f"{prefix}: REPLACED — same Measurement_ID; no remote backup requested.")
+                report_line(f"{prefix}: REPLACED — same Measurement_ID; pre-replacement archive verified.")
             else:
                 report.submitted += 1
                 report_line(f"{prefix}: SUBMITTED — remote API accepted.")

@@ -20,8 +20,14 @@ def _parser() -> argparse.ArgumentParser:
     upload.add_argument("--id", dest="identity", help="Exact 15-character SCC Measurement_ID.")
     upload.add_argument(
         "--replace-existing", action="store_true",
-        help="Replace remote-existing IDs only with --confirm (no mandatory backup). "
-             "With no --id, replaces eligible existing IDs in batch.",
+        help="Replace remote-existing IDs only with --confirm; downloads and verifies a "
+             "pre-replacement archive in .state/scc by default. "
+             "With no --id, replaces eligible existing IDs in batch (verified backup mandatory).",
+    )
+    upload.add_argument(
+        "--skip-backup", action="store_true",
+        help="Explicit single-ID waiver to skip verified pre-replacement remote backup; "
+             "requires --id ID --replace-existing --confirm. Never allowed in batch mode.",
     )
     upload.add_argument(
         "--resume-after-delete", action="store_true",
@@ -36,8 +42,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     action.add_argument(
         "--confirm", action="store_true",
-        help="Explicitly authorize upload, or same-ID DELETE and replacement "
-             "with --replace-existing (no mandatory backup).",
+        help="Explicitly authorize upload, or same-ID verified-backup DELETE and replacement "
+             "with --replace-existing.",
     )
 
     status = sub.add_parser("status", help="List local pending packets or query remote SCC.")
@@ -83,16 +89,23 @@ def _upload(config: dict[str, Any], args: argparse.Namespace) -> int:
     # Reject contradictory/destructive mode flags before reading staging,
     # credentials, journals, or performing any remote API operation.
     if args.resume_after_delete and (
-        not args.confirm or not args.identity or args.replace_existing
+        not args.confirm or not args.identity or args.replace_existing or args.skip_backup
     ):
         raise ValueError(
             "--resume-after-delete requires exactly --id ID --confirm; "
-            "never combine it with batch mode or --replace-existing."
+            "never combine it with batch mode, --replace-existing, or --skip-backup."
         )
     if args.replace_existing and args.dry_run:
         raise ValueError(
             "--replace-existing must be used with --confirm; "
             "offline --dry-run does not inspect remote SCC IDs."
+        )
+    if args.skip_backup and (
+        not args.confirm or not args.replace_existing or not args.identity
+    ):
+        raise ValueError(
+            "--skip-backup requires explicit single-ID --id ID --replace-existing --confirm; "
+            "batch backup waiver is forbidden."
         )
     packages = discover_pending(config, args.identity)
     if not packages:
@@ -142,6 +155,16 @@ def _upload(config: dict[str, Any], args: argparse.Namespace) -> int:
     # Single-ID operation uses the same guarded workflow as before.
     path = Path(packages[0])
     validate_upload_package(path)
+    mode_label = (
+        "resume_after_delete"
+        if args.resume_after_delete
+        else (
+            "replace_existing(skip_backup_waiver)"
+            if args.replace_existing and args.skip_backup
+            else ("replace_existing(verified_backup)" if args.replace_existing else "upload")
+        )
+    )
+    print(f"Plan: 1 package ({path.name}) | mode={mode_label}")
     from milgrau.scc.workflow import resume_after_uncertain_delete, submit
 
     client = _client(config)
@@ -150,7 +173,7 @@ def _upload(config: dict[str, Any], args: argparse.Namespace) -> int:
     else:
         result = submit(
             config, path, client, replace_existing=args.replace_existing,
-            skip_backup=args.replace_existing,
+            skip_backup=bool(args.skip_backup),
         )
     print(
         f"SCC API confirmed {result['measurement_id']}: {result['remote_page']}. "

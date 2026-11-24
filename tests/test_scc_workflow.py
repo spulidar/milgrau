@@ -150,6 +150,47 @@ def test_confirmed_unbacked_delete_failure_still_blocks_automatic_retry(
     assert client.delete_calls == 1 and client.upload_calls == 0
 
 
+def test_default_replacement_refuses_delete_when_backup_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch(monkeypatch, backup_failure=True)
+    config = _config(tmp_path)
+    client = FakeClient()
+    with pytest.raises(SCCRemoteError, match="remote raw archive unavailable"):
+        workflow.submit(config, tmp_path, client, replace_existing=True)
+    assert client.delete_calls == 0
+    assert client.upload_calls == 0
+    assert client.record is not None
+
+
+def test_default_replacement_refuses_delete_on_concurrent_remote_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch(monkeypatch, changed=True)
+    config = _config(tmp_path)
+    client = FakeClient()
+    with pytest.raises(SCCRemoteError, match="fingerprint"):
+        workflow.submit(config, tmp_path, client, replace_existing=True)
+    assert client.delete_calls == 0
+    assert client.upload_calls == 0
+
+
+def test_default_replacement_post_timeout_after_delete_blocks_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch(monkeypatch)
+    config = _config(tmp_path)
+    client = FakeClient(fail_upload=True)
+    with pytest.raises(SCCRemoteError, match="upload response lost"):
+        workflow.submit(config, tmp_path, client, replace_existing=True)
+    with SubmissionStore(state_root(config)) as journal:
+        assert journal.get(ID)["state"] == "uncertain"
+        assert journal.get(ID)["archive_path"] is not None
+    with pytest.raises(RuntimeError, match="manual remote reconciliation"):
+        workflow.submit(config, tmp_path, client, replace_existing=True)
+    assert client.delete_calls == 1 and client.upload_calls == 1
+
+
 def test_new_measurement_is_journalled_and_accepted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
