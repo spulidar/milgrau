@@ -12,13 +12,17 @@ from typing import Any, Mapping
 import numpy as np
 import xarray as xr
 
-from milgrau.incremental import output_is_current
-from milgrau.io.contracts import netcdf_satisfies_contract, validate_level1_contract
+from milgrau.incremental import output_is_current, stage_provenance_attrs
+from milgrau.io.contracts import validate_level1_contract
 from milgrau.io.filesystem import ensure_directories
 from milgrau.io.logging_utils import bind_log_context
 from milgrau.io.paths import level2_output_path, logging_session_id
 from milgrau.operations import ExecutionResult, ExecutionSummary
-from milgrau.provenance import file_sha256, write_netcdf_provenance
+from milgrau.provenance import (
+    dataset_provenance_is_complete,
+    file_sha256,
+    write_netcdf_provenance,
+)
 from milgrau.scientific import (
     LEVEL2_PRODUCT_SCHEMA_VERSION,
     elastic_inversion_algorithm_metadata,
@@ -112,7 +116,7 @@ def level2_output_is_current(
     expected_gluing_metadata = gluing_selection_score_metadata()
     try:
         source_level1_sha256 = file_sha256(nc_file)
-        with xr.open_dataset(output) as ds:
+        with xr.open_dataset(output, cache=False) as ds:
             validate_level2_contract(ds)
             if (
                 str(ds.attrs.get("level2_product_schema_version", ""))
@@ -139,15 +143,19 @@ def level2_output_is_current(
             )
             if requested_written != requested:
                 return False
+            existing_attrs = dict(ds.attrs)
+            provenance_ok = dataset_provenance_is_complete(ds)
     except Exception:
         return False
     return output_is_current(
         output,
         [nc_file],
         config=config,
-        integrity_check=lambda path: netcdf_satisfies_contract(
-            path, validate_level2_contract
-        ),
+        stage="level2",
+        source_sha256=source_level1_sha256,
+        source_sha256_attr="source_level1_sha256",
+        dataset_attrs=existing_attrs,
+        provenance_complete=provenance_ok,
     )
 
 
@@ -155,19 +163,32 @@ def _write_level2_atomically(
     ds: xr.Dataset,
     output_path: Path,
     encoding: Mapping[str, Mapping[str, int | bool]],
-) -> None:
-    """Write beside the destination and atomically replace it only after success."""
+    *,
+    config: Mapping[str, Any],
+    source_attrs: Mapping[str, Any],
+    extra_attrs: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Write data, provenance, and contract validation beside destination before atomic replace."""
     ensure_directories(output_path.parent)
     descriptor, temporary_name = tempfile.mkstemp(
         dir=output_path.parent,
         prefix=f".{output_path.name}.",
-        suffix=".tmp",
+        suffix=".tmp.nc",
     )
     os.close(descriptor)
     temporary_path = Path(temporary_name)
     try:
         ds.to_netcdf(temporary_path, encoding=dict(encoding))
+        provenance_attrs = write_netcdf_provenance(
+            temporary_path,
+            config,
+            source_attrs=source_attrs,
+            extra_attrs=extra_attrs,
+        )
+        with xr.open_dataset(temporary_path, cache=False) as staged:
+            validate_level2_contract(staged)
         os.replace(temporary_path, output_path)
+        return provenance_attrs
     finally:
         temporary_path.unlink(missing_ok=True)
 
@@ -289,10 +310,11 @@ def process_single_level1_file(
             for var in ds_l2.data_vars
             if ds_l2[var].ndim > 0 and ds_l2[var].dtype.kind not in {"O", "S", "U"}
         }
-        _write_level2_atomically(ds_l2, output_path, encoding)
-        provenance_attrs = write_netcdf_provenance(
+        provenance_attrs = _write_level2_atomically(
+            ds_l2,
             output_path,
-            config,
+            encoding,
+            config=config,
             source_attrs=source_provenance,
             extra_attrs={
                 "source_level1_sha256": source_level1_sha256,
@@ -310,6 +332,7 @@ def process_single_level1_file(
                 "integration_mode": str(kfs_cfg["kfs_mode"]),
                 "lidar_ratio_source": _lidar_ratio_source(config),
                 **gluing_selection_score_metadata(),
+                **stage_provenance_attrs("level2", config),
             },
         )
         bind_log_context(file_logger, stage="provenance").debug(

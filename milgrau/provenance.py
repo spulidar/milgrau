@@ -363,27 +363,53 @@ def _write_yaml_variable(dataset: nc.Dataset, name: str, path: Path | None, desc
     variable.setncattr("source_filename", path.name)
 
 
+def dataset_provenance_is_complete(dataset: Any) -> bool:
+    """Return whether an already-open xarray or netCDF4 Dataset has complete FAIR provenance."""
+    try:
+        if hasattr(dataset, "attrs") and hasattr(dataset, "sizes"):
+            attrs = dataset.attrs
+            if str(attrs.get("software_name", "")).strip() != "MILGRAU":
+                return False
+            if not str(attrs.get("software_version", "")).strip():
+                return False
+            if int(dataset.sizes.get(YAML_DOCUMENT_DIMENSION, -1)) != 1:
+                return False
+            for name in YAML_DOCUMENT_VARIABLES:
+                if name not in dataset:
+                    return False
+                variable = dataset[name]
+                if tuple(variable.dims) != (YAML_DOCUMENT_DIMENSION,):
+                    return False
+                if not str(variable.values[0]).strip():
+                    return False
+            return True
+
+        if str(dataset.getncattr("software_name")).strip() != "MILGRAU":
+            return False
+        if not str(dataset.getncattr("software_version")).strip():
+            return False
+        if YAML_DOCUMENT_DIMENSION not in dataset.dimensions:
+            return False
+        if len(dataset.dimensions[YAML_DOCUMENT_DIMENSION]) != 1:
+            return False
+        for name in YAML_DOCUMENT_VARIABLES:
+            if name not in dataset.variables:
+                return False
+            variable = dataset.variables[name]
+            if variable.dimensions != (YAML_DOCUMENT_DIMENSION,):
+                return False
+            if not str(variable[0]).strip():
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def netcdf_provenance_is_complete(path: str | Path) -> bool:
     """Return whether a published NetCDF has the current readable provenance schema."""
     try:
         with nc.Dataset(str(Path(path))) as dataset:
-            if str(dataset.getncattr("software_name")).strip() != "MILGRAU":
-                return False
-            if not str(dataset.getncattr("software_version")).strip():
-                return False
-            if YAML_DOCUMENT_DIMENSION not in dataset.dimensions:
-                return False
-            if len(dataset.dimensions[YAML_DOCUMENT_DIMENSION]) != 1:
-                return False
-            for name in YAML_DOCUMENT_VARIABLES:
-                if name not in dataset.variables:
-                    return False
-                variable = dataset.variables[name]
-                if variable.dimensions != (YAML_DOCUMENT_DIMENSION,):
-                    return False
-                if not str(variable[0]).strip():
-                    return False
-        return True
+            return dataset_provenance_is_complete(dataset)
     except Exception:
         return False
 

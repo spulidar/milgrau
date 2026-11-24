@@ -153,6 +153,42 @@ def test_l2_records_actual_radiosonde_atmosphere_and_mode() -> None:
     assert attrs["source_thermodynamic_sources_present"] == "radiosonde"
 
 
+def test_write_level2_atomically_preserves_existing_file_on_provenance_failure(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import pytest
+
+    output = tmp_path / "spu_20250914-1200Z_20250914-1300Z_L2.nc"
+    original_payload = b"previous-valid-level2-bytes"
+    output.write_bytes(original_payload)
+    original_sha = file_sha256(output)
+
+    ds = xr.Dataset(
+        data_vars={"requested_wavelengths": (("requested_wavelength",), np.array([532], dtype=np.int32))},
+    )
+
+    def fail_provenance(*_args, **_kwargs):
+        raise RuntimeError("injected provenance failure")
+
+    monkeypatch.setattr(lebear, "write_netcdf_provenance", fail_provenance)
+    monkeypatch.setattr(lebear, "validate_level2_contract", lambda _ds: None)
+
+    with pytest.raises(RuntimeError, match="injected provenance failure"):
+        lebear._write_level2_atomically(
+            ds,
+            output,
+            encoding={},
+            config={},
+            source_attrs={},
+            extra_attrs={},
+        )
+
+    assert output.read_bytes() == original_payload
+    assert file_sha256(output) == original_sha
+    assert list(tmp_path.glob("*.tmp*")) == []
+
+
 def test_l2_records_standard_era5_source_without_changing_preference() -> None:
     ds = xr.Dataset(
         data_vars={"Atmospheric_Source_Type": (

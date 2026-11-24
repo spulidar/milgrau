@@ -94,6 +94,7 @@ def level2_figures_are_current(
             inputs,
             config=config,
             extra_dependencies=logos,
+            stage="level2_figures",
         )
         for output in outputs
     )
