@@ -6,7 +6,7 @@ import numpy as np
 
 from milgrau.level2.constants import RAYLEIGH_LIDAR_RATIO_SR
 from milgrau.level2.molecular import calculate_molecular_profile
-from milgrau.level2.two_sided_validation import evaluate_two_sided_truth
+from tests.validation_helpers.two_sided_validation import evaluate_two_sided_truth
 from milgrau.physics.atmosphere import get_standard_atmosphere
 from tests.kfs_forward_model import elastic_lidar_forward_model
 

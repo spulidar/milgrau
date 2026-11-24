@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from milgrau.level2.weighted_rayleigh_validation import (
+from tests.validation_helpers.weighted_rayleigh_validation import (
     estimate_shrunk_temporal_covariance,
     evaluate_generalized_rayleigh_fit,
     evaluate_weighted_rayleigh_fit,

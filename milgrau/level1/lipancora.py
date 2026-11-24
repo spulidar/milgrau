@@ -346,6 +346,69 @@ def _optional_scc_sounding_issue(
     return None
 
 
+def _existing_l1_atmosphere_info(path: Path) -> dict[str, Any] | None:
+    """Inspect existing Level 1 atmospheric mode and sources without loading signal arrays."""
+    if not path.is_file():
+        return None
+    try:
+        with xr.open_dataset(path, cache=False) as existing:
+            source_priority = [
+                part.strip().lower()
+                for part in str(existing.attrs.get("thermodynamic_source_priority", "")).split(",")
+                if part.strip()
+            ]
+            sources_present = {
+                part.strip().lower()
+                for part in str(existing.attrs.get("thermodynamic_sources_present", "")).split(",")
+                if part.strip()
+            }
+            explicit_mode = str(existing.attrs.get("level1_atmosphere_mode", "")).strip()
+            if explicit_mode in {"standard", "radiosonde_only"}:
+                mode = explicit_mode
+            elif "radiosonde" in source_priority and "era5" not in source_priority:
+                mode = "radiosonde_only"
+            else:
+                mode = "standard"
+            has_era5 = "era5" in sources_present or (
+                not sources_present and mode == "standard" and "era5" in source_priority
+            )
+            return {
+                "mode": mode,
+                "sources_present": sources_present,
+                "has_era5": has_era5,
+            }
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return None
+
+
+def _archive_previous_level1_revision(
+    save_path: Path,
+    previous_info: Mapping[str, Any],
+    logger: logging.Logger,
+) -> Path:
+    """Archive an existing Level 1 NetCDF before replacing it with a different atmosphere mode."""
+    import shutil
+
+    revisions_dir = save_path.parent / ".revisions"
+    ensure_directories(revisions_dir)
+    previous_sha = file_sha256(save_path)
+    previous_mode = str(previous_info.get("mode", "unknown")).strip() or "unknown"
+    archive_path = revisions_dir / f"{save_path.stem}.{previous_mode}.{previous_sha[:12]}.l1rev.nc"
+    if not archive_path.is_file():
+        tmp_archive = revisions_dir / f".{archive_path.name}.{os.getpid()}.tmp"
+        try:
+            shutil.copy2(save_path, tmp_archive)
+            os.replace(tmp_archive, archive_path)
+        finally:
+            _unlink_quietly(tmp_archive)
+    bind_log_context(logger, stage="archive").info(
+        "archived previous %s L1 revision -> %s",
+        previous_mode,
+        archive_path.name,
+    )
+    return archive_path
+
+
 def _level1_target_path(level0_file: str | Path, config: Mapping[str, Any]) -> Path:
     """Use the canonical L1 path in both modes; science provenance distinguishes them."""
     return level1_output_path(level0_file, config)
@@ -761,6 +824,36 @@ def process_single_file(args: tuple[str | Path, Mapping[str, Any], logging.Logge
         level1_config = resolve_level1_config(config)
         stage = "level1.output_path"
         save_path = _level1_target_path(nc_file, config)
+        requested_mode = (
+            "radiosonde_only" if config.get("_radiosonde_only_mode", False) else "standard"
+        )
+        previous_l1_info = _existing_l1_atmosphere_info(save_path)
+        if (
+            requested_mode == "radiosonde_only"
+            and previous_l1_info is not None
+            and previous_l1_info.get("has_era5")
+            and not config.get("_force_overwrite", False)
+        ):
+            message = (
+                f"Refusing to overwrite existing ERA5 Level 1 ({save_path.name}) "
+                "with --radiosonde-only without --force."
+            )
+            bind_log_context(file_logger, stage="mode_guard").error("%s", message)
+            return ExecutionResult.failure(
+                "level1.mode_guard",
+                message,
+                fatal=False,
+                input_path=nc_file,
+                output_path=save_path,
+                cause=PermissionError(message),
+                duration_seconds=time.perf_counter() - started_at,
+                metadata={
+                    "pipeline": "L1",
+                    "session_id": session_id,
+                    "existing_atmosphere_mode": str(previous_l1_info.get("mode", "standard")),
+                    "requested_atmosphere_mode": requested_mode,
+                },
+            )
         ensure_directories(save_path.parent)
         pid = os.getpid()
         staging_path = save_path.parent / f".{save_path.name}.{pid}.tmp.nc"
@@ -845,6 +938,15 @@ def process_single_file(args: tuple[str | Path, Mapping[str, Any], logging.Logge
                 ),
             },
         )
+        archived_revision: Path | None = None
+        if (
+            previous_l1_info is not None
+            and save_path.is_file()
+            and previous_l1_info.get("mode") != requested_mode
+        ):
+            archived_revision = _archive_previous_level1_revision(
+                save_path, previous_l1_info, file_logger,
+            )
         os.replace(staging_path, save_path)
         staging_path = None
         gc.collect()
@@ -879,7 +981,10 @@ def process_single_file(args: tuple[str | Path, Mapping[str, Any], logging.Logge
             "session_id": session_id,
             "channel_count": channel_count,
             "figure_status": figure_result.status.value,
+            "atmosphere_mode": requested_mode,
         }
+        if archived_revision is not None:
+            metadata["archived_previous_revision"] = str(archived_revision)
         if scc_issue is not None:
             metadata["scc_staging_error"] = scc_issue
         return ExecutionResult.success(

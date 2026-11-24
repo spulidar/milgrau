@@ -9,6 +9,7 @@ from typing import Final
 import numpy as np
 import xarray as xr
 
+from milgrau.io.level2_contract import validate_level2_contract as _validate_level2_current
 from milgrau.scientific import (
     LEVEL0_SUPPORTED_SCHEMA_VERSIONS,
     LEVEL1_SUPPORTED_SCHEMA_VERSIONS,
@@ -391,9 +392,7 @@ def validate_level1_contract(ds: xr.Dataset) -> None:
 
 def validate_level2_contract(ds: xr.Dataset) -> None:
     """Validate the sole current Level 2 contract."""
-    from milgrau.level2.level2_schema import validate_level2_contract as validate_current
-
-    validate_current(ds)
+    _validate_level2_current(ds)
 
 
 def netcdf_satisfies_contract(path: str | Path, validator: Callable[[xr.Dataset], None]) -> bool:

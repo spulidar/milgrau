@@ -210,3 +210,25 @@ def test_inert_gaussian_gluing_knob_only_exists_as_explicit_rejection() -> None:
         "The inert gaussian_threshold setting must not remain outside its explicit rejection path: "
         + ", ".join(offenders)
     )
+
+
+def test_a03_no_inverted_layer_imports_between_explorer_cli_and_io_level2() -> None:
+    """Explorer must not import CLI modules, and IO contracts must not import level2."""
+    offenders: list[str] = []
+    for path in (PACKAGE_ROOT / "explorer").rglob("*.py"):
+        for node in ast.walk(_tree(path)):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("milgrau.cli"):
+                offenders.append(f"{path.relative_to(PACKAGE_ROOT.parent)}:{node.lineno} -> {node.module}")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("milgrau.cli"):
+                        offenders.append(f"{path.relative_to(PACKAGE_ROOT.parent)}:{node.lineno} -> {alias.name}")
+    for path in (PACKAGE_ROOT / "io").rglob("*.py"):
+        for node in ast.walk(_tree(path)):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("milgrau.level2"):
+                offenders.append(f"{path.relative_to(PACKAGE_ROOT.parent)}:{node.lineno} -> {node.module}")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("milgrau.level2"):
+                        offenders.append(f"{path.relative_to(PACKAGE_ROOT.parent)}:{node.lineno} -> {alias.name}")
+    assert not offenders, "Inverted architectural layer imports detected: " + ", ".join(offenders)

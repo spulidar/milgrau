@@ -13,8 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import numpy as np
 import xarray as xr
 
-from milgrau.cli.inspect import _session_summary
 from milgrau.io.paths import session_id_parts
+from milgrau.io.product_summary import session_summary as _session_summary
 from milgrau.explorer.catalog import Catalog
 
 ATMOSPHERE = {

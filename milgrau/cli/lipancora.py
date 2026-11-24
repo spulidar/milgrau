@@ -127,13 +127,14 @@ def _process_selected(args: argparse.Namespace, config: dict, logger) -> Executi
     """
     files = _expand_inputs(args.inputs, config)
     skipped = []
+    effective_config = {**config, "_force_overwrite": True} if args.force else config
     if not args.force:
-        files, skipped = _files_requiring_level1(files, config, logger)
+        files, skipped = _files_requiring_level1(files, effective_config, logger)
     results = list(skipped)
     for path in files:
         session_id = logging_session_id(path)
         file_logger = bind_log_context(logger, session_id=session_id)
-        result = process_single_file((path, config, file_logger))
+        result = process_single_file((path, effective_config, file_logger))
         if result.status is ExecutionStatus.OK:
             duration = 0.0 if result.duration_seconds is None else result.duration_seconds
             bind_log_context(file_logger, stage="done").info(
@@ -237,6 +238,7 @@ def main() -> int:
                 lambda: process_level_1(
                     {
                         **config,
+                        "_force_overwrite": True,
                         "processing": {**config["processing"], "incremental": False},
                     }
                     if args.force

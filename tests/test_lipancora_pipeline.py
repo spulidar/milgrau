@@ -357,3 +357,76 @@ def test_streaming_process_single_file_handles_partial_channel_failure_without_t
         validate_level1_contract(streamed)
         assert list(streamed["channel"].values.astype(str)) == ["532.AN", "532.PC"]
         assert streamed["range_corrected_signal"].shape[0] == 2
+
+
+def test_o06_radiosonde_only_blocks_era5_overwrite_without_force_and_archives_on_switch(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from milgrau.level1 import thermodynamics
+    from milgrau.provenance import file_sha256
+
+    monkeypatch.setattr(thermodynamics, "fetch_wyoming_radiosonde", lambda *_a, **_k: None)
+
+    session_id = "spu_20240101-0000Z_20240101-0004Z"
+    session_dir = tmp_path / "processed" / "spu" / "2024" / "01" / session_id
+    session_dir.mkdir(parents=True)
+    l0_path = _write_synthetic_level0_for_streaming(session_dir / f"{session_id}_L0.nc")
+    l1_path = session_dir / f"{session_id}_L1.nc"
+
+    # Seed an existing canonical ERA5 Level 1 at the canonical path.
+    xr.Dataset(
+        attrs={
+            "level1_atmosphere_mode": "standard",
+            "thermodynamic_sources_present": "era5",
+            "thermodynamic_source_priority": "era5,radiosonde,ussa76",
+        }
+    ).to_netcdf(l1_path)
+    era5_sha = file_sha256(l1_path)
+
+    base_cfg = _streaming_level1_config(tmp_path)
+    base_cfg["_station_catalog"]["station"]["radiosonde"] = {
+        "station_id": "83779",
+        "station_name": "Campo de Marte",
+    }
+    radio_cfg = {
+        **base_cfg,
+        "_radiosonde_only_mode": True,
+        "level1": {
+            **base_cfg["level1"],
+            "atmosphere": {
+                **base_cfg["level1"]["atmosphere"],
+                "source_priority": ["radiosonde", "ussa76"],
+                "radiosonde": {
+                    "cache_dir": str(tmp_path / "radiosonde_cache"),
+                    "synoptic_hours_utc": [0, 12],
+                    "selection": "nearest",
+                    "max_time_delta_hours": 12.0,
+                },
+            },
+        },
+    }
+
+    # Without --force (_force_overwrite), overwriting ERA5 with --radiosonde-only is refused.
+    blocked = process_single_file((l0_path, radio_cfg, logging.getLogger("test.o06.block")))
+    assert blocked.status is ExecutionStatus.ERROR
+    assert blocked.stage == "level1.mode_guard"
+    assert file_sha256(l1_path) == era5_sha
+
+    # With _force_overwrite=True, previous ERA5 L1 is archived under .revisions/ before replacement.
+    forced_radio = {**radio_cfg, "_force_overwrite": True}
+    replaced = process_single_file((l0_path, forced_radio, logging.getLogger("test.o06.force")))
+    assert replaced.status is ExecutionStatus.OK, replaced.cause
+    archived_era5 = Path(str(replaced.metadata["archived_previous_revision"]))
+    assert archived_era5.is_file()
+    assert archived_era5.name.endswith(".l1rev.nc")
+    assert file_sha256(archived_era5) == era5_sha
+    radio_sha = file_sha256(l1_path)
+    assert radio_sha != era5_sha
+
+    # Promoting back to standard archives the radiosonde_only revision too.
+    promoted = process_single_file((l0_path, base_cfg, logging.getLogger("test.o06.promote")))
+    assert promoted.status is ExecutionStatus.OK, promoted.cause
+    archived_radio = Path(str(promoted.metadata["archived_previous_revision"]))
+    assert archived_radio.is_file()
+    assert file_sha256(archived_radio) == radio_sha
