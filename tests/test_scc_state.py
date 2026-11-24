@@ -165,3 +165,39 @@ def test_legacy_cleaned_journal_remains_readable_after_cleanup_removal(
         assert store.events(IDENTITY)[-1]["action"] == "historical_cache_cleanup"
         with pytest.raises(RuntimeError, match="already submitted"):
             store.begin(_manifest())
+
+
+def test_o08_scc_journal_redacts_secrets_in_errors_and_event_payloads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MILGRAU_SCC_PASSWORD", "SCC_CANARY_SECRET_77")
+    root = state_root(_config(tmp_path))
+    with SubmissionStore(root) as store:
+        store.begin(_manifest())
+        store.transition(
+            IDENTITY,
+            "uncertain",
+            action="upload_result_uncertain",
+            detail={
+                "endpoint": "https://user:URL_SECRET_CANARY@scc.example/upload",
+                "authorization": "Basic c2VjcmV0OnBhc3M=",
+                "raw_message": "token rejected for SCC_CANARY_SECRET_77",
+            },
+            error=(
+                "SCCRemoteError: https://user:URL_SECRET_CANARY@scc.example "
+                "Authorization: Bearer BEARER_CANARY password=SCC_CANARY_SECRET_77"
+            ),
+        )
+        row = store.get(IDENTITY)
+        events = store.events(IDENTITY)
+    assert row is not None
+    raw_db_text = row["last_error"] + " " + str(events)
+    for canary in (
+        "SCC_CANARY_SECRET_77",
+        "URL_SECRET_CANARY",
+        "c2VjcmV0OnBhc3M=",
+        "BEARER_CANARY",
+    ):
+        assert canary not in raw_db_text
+    assert "<redacted>" in row["last_error"]

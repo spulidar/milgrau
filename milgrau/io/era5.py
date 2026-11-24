@@ -18,6 +18,7 @@ import pandas as pd
 import xarray as xr
 
 from milgrau.io.paths import resolve_project_path
+from milgrau.provenance import file_sha256, redact_secrets
 
 ERA5_DOI = "10.24381/cds.bd0915c6"
 CDS_API_URL: Final[str] = "https://cds.climate.copernicus.eu/api"
@@ -294,7 +295,7 @@ def _read_metadata(path: Path) -> dict[str, Any]:
 
 def _compact_exception_message(exc: BaseException) -> str:
     """Return one operator-readable line while detailed traceback stays at DEBUG."""
-    lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+    lines = [line.strip() for line in redact_secrets(str(exc)).splitlines() if line.strip()]
     if not lines:
         return type(exc).__name__
     first = lines[0]
@@ -474,6 +475,8 @@ def fetch_era5_pressure_level_profile(
                         str(cfg["dataset"]), cache_file,
                     )
                 )
+            frame.attrs["cache_file"] = cache_file.name
+            frame.attrs["source_file_sha256"] = file_sha256(cache_file)
             logger.debug("ERA5 cache hit | %s", cache_file.name)
             return frame
         except Exception as exc:
@@ -513,6 +516,7 @@ def fetch_era5_pressure_level_profile(
         metadata = _metadata_for_profile(
             measurement_dt, analysis_dt, latitude, longitude, dataset, cache_file
         )
+        metadata["source_file_sha256"] = file_sha256(cache_file)
         metadata_file.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         frame.attrs.update(metadata)
         logger.debug("ERA5 cached | %s", cache_file.name)

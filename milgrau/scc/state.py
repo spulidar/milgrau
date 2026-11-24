@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 
 from milgrau.io.paths import resolve_project_path
+from milgrau.provenance import redact_mapping, redact_secrets
 
 STATES = frozenset({
     "pending", "remote_exists", "preflight", "archiving", "backed_up",
@@ -287,10 +288,11 @@ class SubmissionStore:
     def _add_event(
         self, identity: str, action: str, state: str, payload: Mapping[str, Any],
     ) -> None:
+        sanitized_payload = redact_mapping(dict(payload))
         self._conn.execute(
             """INSERT INTO events(measurement_id, timestamp_utc, action, state, payload_json)
             VALUES(?, ?, ?, ?, ?)""",
-            (identity, _utcnow(), action, state, json.dumps(dict(payload), sort_keys=True)),
+            (identity, _utcnow(), action, state, json.dumps(sanitized_payload, sort_keys=True)),
         )
 
     def transition(
@@ -308,6 +310,7 @@ class SubmissionStore:
             raise ValueError(f"Unknown SCC submission state {state!r}.")
         if self.get(identity) is None:
             raise ValueError(f"Unknown SCC submission {identity}.")
+        sanitized_error = None if error is None else redact_secrets(error)
         with self._conn:
             self._conn.execute(
                 """
@@ -322,7 +325,7 @@ class SubmissionStore:
                 (
                     state, _utcnow(), archive_path, archive_manifest_sha256,
                     remote_creation_date, results_path, results_manifest_sha256,
-                    error, identity,
+                    sanitized_error, identity,
                 ),
             )
             self._add_event(identity, action, state, detail or {})

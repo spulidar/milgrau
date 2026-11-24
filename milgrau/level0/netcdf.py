@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
+import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ from milgrau.io.contracts import validate_level0_contract
 from milgrau.io.licel import parse_licel_group
 from milgrau.level0.config import station_pointing_angle_deg_from_zenith
 from milgrau.physics.solar import SOLAR_POSITION_ALGORITHM
+from milgrau.provenance import file_sha256
 
 RAW_SIGNAL_UNITS: Final[str] = "counts for PC, mV per shot for analog"
 BINARY_DIMENSIONS: Final[tuple[str, str, str]] = ("time", "channels", "points")
@@ -855,6 +858,92 @@ def _prepare_dark_current(
     return dc_data, aligned_dc
 
 
+def _manifest_entries_for_rows(
+    rows: pd.DataFrame,
+    parsed_data: Mapping[str, Any] | None,
+    *,
+    role: str,
+) -> list[dict[str, Any]]:
+    if rows.empty or "filepath" not in rows:
+        return []
+    parsed_manifest = (
+        parsed_data.get("accepted_file_manifest")
+        if isinstance(parsed_data, Mapping)
+        else None
+    )
+    use_parsed = (
+        isinstance(parsed_manifest, list)
+        and len(parsed_manifest) == len(rows)
+    )
+    entries: list[dict[str, Any]] = []
+    for index, raw_path in enumerate(rows["filepath"].tolist()):
+        path_text = str(raw_path)
+        filename = Path(path_text).name
+        if use_parsed:
+            item = parsed_manifest[index]
+            size_bytes = int(item.get("size_bytes", -1))
+            sha256_hex = str(item.get("sha256", ""))
+        else:
+            candidate = Path(path_text)
+            if candidate.is_file():
+                size_bytes = int(candidate.stat().st_size)
+                sha256_hex = file_sha256(candidate)
+            else:
+                size_bytes = -1
+                sha256_hex = ""
+        entries.append(
+            {
+                "role": role,
+                "filename": filename,
+                "size_bytes": size_bytes,
+                "sha256": sha256_hex,
+            }
+        )
+    return entries
+
+
+def _write_source_input_manifest(
+    ds: nc.Dataset,
+    *,
+    measurement_rows: pd.DataFrame,
+    lidar_data: Mapping[str, Any],
+    dark_rows: pd.DataFrame,
+    dc_data: Mapping[str, Any] | None,
+    scc_export: bool,
+) -> None:
+    """Persist ordered cryptographic input manifest on canonical scientific Level 0."""
+    if scc_export:
+        return
+    entries = _manifest_entries_for_rows(
+        measurement_rows, lidar_data, role="measurement",
+    ) + _manifest_entries_for_rows(
+        dark_rows, dc_data, role="dark_current",
+    )
+    if not entries:
+        return
+    ds.createDimension("input_file", len(entries))
+    name_var = ds.createVariable("Input_File_Name", str, ("input_file",))
+    name_var.long_name = "Ordered accepted Licel input file basename"
+    role_var = ds.createVariable("Input_File_Role", str, ("input_file",))
+    role_var.long_name = "Role of each accepted Licel input file in this Level 0 product"
+    role_var.description = "measurement or dark_current"
+    size_var = ds.createVariable("Input_File_Size_Bytes", "i8", ("input_file",))
+    size_var.long_name = "Byte size of each accepted Licel input file (-1 if unavailable)"
+    size_var.units = "bytes"
+    sha_var = ds.createVariable("Input_File_SHA256", str, ("input_file",))
+    sha_var.long_name = "Lowercase SHA-256 hex digest of each accepted Licel input file"
+    for index, entry in enumerate(entries):
+        name_var[index] = entry["filename"]
+        role_var[index] = entry["role"]
+        size_var[index] = int(entry["size_bytes"])
+        sha_var[index] = entry["sha256"]
+    canonical_manifest = json.dumps(entries, sort_keys=True, separators=(",", ":"))
+    ds.setncattr(
+        "source_inputs_manifest_sha256",
+        hashlib.sha256(canonical_manifest.encode("utf-8")).hexdigest(),
+    )
+
+
 def _unlink_quietly(path: Path | None) -> None:
     if path is None:
         return
@@ -994,6 +1083,14 @@ def build_level0_netcdf(
                 config=config,
                 dc_data=dc_data,
                 dark_rows=dark_rows,
+            )
+            _write_source_input_manifest(
+                ds,
+                measurement_rows=measurement_rows,
+                lidar_data=lidar_data,
+                dark_rows=dark_rows,
+                dc_data=dc_data,
+                scc_export=scc_export,
             )
 
         with xr.open_dataset(tmp_path, cache=False) as built:

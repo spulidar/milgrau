@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -43,17 +44,26 @@ def _resolve_station_path(station_path: str | Path, config_path: Path) -> Path:
     return _resolve_config_path(path)
 
 
-def _read_yaml_mapping(path: Path, label: str) -> dict[str, Any]:
+def _read_yaml_file(path: Path, label: str) -> tuple[dict[str, Any], str, str]:
+    """Read and parse one YAML mapping, capturing exact text and SHA-256 at load time."""
     if not path.exists():
         raise FileNotFoundError(f"{label} file not found: {path}")
+    raw_bytes = path.read_bytes()
+    raw_text = raw_bytes.decode("utf-8")
+    raw_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     try:
-        payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+        payload = yaml.safe_load(raw_text)
     except yaml.YAMLError as exc:
         raise RuntimeError(f"Error parsing {label} YAML: {exc}") from exc
     if payload is None:
         raise RuntimeError(f"{label} file is empty: {path}")
     if not isinstance(payload, dict):
         raise RuntimeError(f"{label} root must be a mapping: {path}")
+    return payload, raw_text, raw_sha256
+
+
+def _read_yaml_mapping(path: Path, label: str) -> dict[str, Any]:
+    payload, _, _ = _read_yaml_file(path, label)
     return payload
 
 
@@ -182,7 +192,7 @@ def load_config(
     ``hardware.name_to_id`` compatibility structures.
     """
     path = _resolve_config_path(config_path)
-    config = _read_yaml_mapping(path, "Configuration")
+    config, config_yaml_text, config_yaml_sha256 = _read_yaml_file(path, "Configuration")
     scc_settings = _scc_settings(config)
 
     declared_station_path = config.pop("station_config", None)
@@ -194,9 +204,13 @@ def load_config(
 
     station_catalog: dict[str, Any] | None = None
     station_path: Path | None = None
+    station_yaml_text: str | None = None
+    station_yaml_sha256: str | None = None
     if requested_station_path is not None:
         station_path = _resolve_station_path(requested_station_path, path)
-        station_catalog = _read_yaml_mapping(station_path, "Station configuration")
+        station_catalog, station_yaml_text, station_yaml_sha256 = _read_yaml_file(
+            station_path, "Station configuration"
+        )
         try:
             validate_station_config(station_catalog)
             _apply_station_lidar_ratio_climatology(config, station_catalog)
@@ -205,6 +219,8 @@ def load_config(
 
     normalized = normalize_config(config)
     normalized["_config_file"] = str(path)
+    normalized["_config_yaml_text"] = config_yaml_text
+    normalized["_config_yaml_sha256"] = config_yaml_sha256
     if scc_settings.get("enabled", False):
         if station_catalog is None:
             raise ValueError("SCC integration requires a loaded station.yaml.")
@@ -225,4 +241,8 @@ def load_config(
         normalized["_station_config_file"] = station_path.name if station_path is not None else "station.yaml"
         if station_path is not None:
             normalized["_station_config_path"] = str(station_path)
+        if station_yaml_text is not None:
+            normalized["_station_yaml_text"] = station_yaml_text
+        if station_yaml_sha256 is not None:
+            normalized["_station_yaml_sha256"] = station_yaml_sha256
     return normalized

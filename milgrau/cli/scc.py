@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from milgrau.config.loader import load_config
+from milgrau.provenance import redact_secrets
 from milgrau.scc.packages import discover_pending, validate_upload_package
 
 
@@ -368,7 +369,7 @@ def _download(config: dict[str, Any], args: argparse.Namespace) -> int:
         except Exception as exc:
             failed += 1
             print(
-                f"{prefix}: ERROR — {type(exc).__name__}: {exc}",
+                f"{prefix}: ERROR — {type(exc).__name__}: {redact_secrets(str(exc))}",
                 file=sys.stderr,
             )
     print(
@@ -397,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
             return _download(config, args)
         parser.error(f"Unexpected SCC subcommand: {args.command}")
     except Exception as exc:
-        print(f"SCC operation failed: {exc}", file=sys.stderr)
+        print(f"SCC operation failed: {redact_secrets(str(exc))}", file=sys.stderr)
         return 1
     return 2
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from milgrau.provenance import thermodynamic_source_provenance
 
 
@@ -183,3 +185,85 @@ def test_radiosonde_plus_ussa76_fallback_never_claims_copernicus() -> None:
         {},
     )
     assert result["thermodynamic_profile_provider"] == "mixed_atmospheric_sources"
+
+
+def test_p01_integrate_thermodynamics_records_per_hour_source_file_hashes(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import logging
+    import numpy as np
+    import pandas as pd
+    import xarray as xr
+    from milgrau.config.loader import load_config
+    from milgrau.level1 import thermodynamics
+    from milgrau.provenance import file_sha256
+
+    era5_cache = tmp_path / "era5_pressure_levels_20240101_00Z.nc"
+    era5_cache.write_bytes(b"synthetic-era5-bytes-v1")
+    era5_sha = file_sha256(era5_cache)
+
+    radio_csv = tmp_path / "radiosonde_83779_20240101_00Z.csv"
+    radio_csv.write_text("height,temperature,pressure\n800,20,920\n20000,-60,55\n", encoding="utf-8")
+    radio_sha = file_sha256(radio_csv)
+
+    def fake_era5(dt, *_args, **_kwargs):
+        if pd.Timestamp(dt).hour == 0:
+            df = pd.DataFrame({
+                "height": [700.0, 5000.0, 35000.0],
+                "temperature": [22.0, -5.0, -40.0],
+                "pressure": [930.0, 540.0, 6.0],
+            })
+            df.attrs.update({
+                "cache_file": era5_cache.name,
+                "source_file_sha256": era5_sha,
+                "analysis_datetime_utc": "2024-01-01T00:00:00+00:00",
+                "time_delta_hours": 0.0,
+            })
+            return df
+        return None
+
+    def fake_radio(dt, *_args, **_kwargs):
+        if pd.Timestamp(dt).hour == 1:
+            df = pd.DataFrame({
+                "height": [700.0, 5000.0, 35000.0],
+                "temperature": [21.0, -6.0, -41.0],
+                "pressure": [928.0, 538.0, 6.1],
+            })
+            df.attrs.update({
+                "csv_file": radio_csv.name,
+                "source_file_sha256": radio_sha,
+                "target_datetime_utc": "2024-01-01T00:00:00+00:00",
+                "time_delta_hours": 1.0,
+            })
+            return df
+        return None
+
+    monkeypatch.setattr(thermodynamics, "prefetch_era5_pressure_level_profiles", lambda *_a, **_k: set())
+    monkeypatch.setattr(thermodynamics, "fetch_era5_pressure_level_profile", fake_era5)
+    monkeypatch.setattr(thermodynamics, "fetch_wyoming_radiosonde", fake_radio)
+
+    config = load_config("config.yaml", "station.yaml")
+    times = pd.to_datetime([
+        "2024-01-01T00:00:00",
+        "2024-01-01T01:00:00",
+        "2024-01-01T02:00:00",
+    ])
+    ds = xr.Dataset(
+        coords={
+            "time": times,
+            "altitude": ("altitude", np.linspace(100.0, 30000.0, 40)),
+        }
+    )
+    out = thermodynamics.integrate_thermodynamics(ds, config, logging.getLogger("test.p01.thermo"))
+
+    assert list(out["Atmospheric_Source_Type"].values) == ["era5", "radiosonde", "ussa76"]
+    assert list(out["Atmospheric_Source_File"].values) == [era5_cache.name, radio_csv.name, ""]
+    assert list(out["Atmospheric_Source_File_SHA256"].values) == [era5_sha, radio_sha, ""]
+    assert list(out["Atmospheric_Source_Target_Time_UTC"].values) == [
+        "2024-01-01T00:00:00+00:00",
+        "2024-01-01T00:00:00+00:00",
+        "",
+    ]
+    assert len(str(out.attrs["atmospheric_sources_manifest_sha256"])) == 64
+    assert all("/" not in str(v) and "\\" not in str(v) for v in out["Atmospheric_Source_File"].values)

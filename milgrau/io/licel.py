@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import logging
 import math
 import re
@@ -9,7 +11,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from statistics import mode
-from typing import Final, Optional
+from typing import Any, Final, Optional
 
 import numpy as np
 
@@ -279,7 +281,10 @@ def read_licel_header(
 
 def parse_single_licel_file(filepath: str) -> dict:
     """Read one SPU-Lidar Licel binary file into physical channel arrays."""
-    with open(filepath, "rb") as file:
+    raw_bytes = Path(filepath).read_bytes()
+    file_size_bytes = len(raw_bytes)
+    file_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    with io.BytesIO(raw_bytes) as file:
         _ = file.readline()
         _ = file.readline()
         line3 = file.readline().decode("utf-8", errors="ignore").strip()
@@ -327,6 +332,8 @@ def parse_single_licel_file(filepath: str) -> dict:
         "channels_meta": channels_meta,
         "payload_samples_used": payload_samples_used,
         "extra_payload_samples": extra_payload_samples,
+        "file_size_bytes": file_size_bytes,
+        "file_sha256": file_sha256,
     }
 
 
@@ -387,6 +394,7 @@ def parse_licel_group(filepaths: list[str], logger: logging.Logger) -> dict:
     laser_shot_rows: list[list[int]] = []
     accepted_files: list[str] = []
     accepted_indices: list[int] = []
+    accepted_file_manifest: list[dict[str, Any]] = []
     rejected_files: list[dict[str, str]] = []
     baseline_channels: Optional[tuple[str, ...]] = None
     baseline_points: Optional[dict[str, int]] = None
@@ -435,6 +443,14 @@ def parse_licel_group(filepaths: list[str], logger: logging.Logger) -> dict:
             global_shots.extend(shot_row)
             accepted_files.append(str(filepath))
             accepted_indices.append(input_index)
+            accepted_file_manifest.append(
+                {
+                    "filepath": str(filepath),
+                    "filename": Path(filepath).name,
+                    "size_bytes": int(parsed["file_size_bytes"]),
+                    "sha256": str(parsed["file_sha256"]),
+                }
+            )
             for ch_name, array in data.items():
                 time_series[ch_name].append(array)
         except (OSError, ValueError) as exc:
@@ -451,6 +467,7 @@ def parse_licel_group(filepaths: list[str], logger: logging.Logger) -> dict:
             "channel_metadata": {},
             "accepted_files": [],
             "accepted_indices": [],
+            "accepted_file_manifest": [],
             "rejected_files": rejected_files,
         }
 
@@ -464,5 +481,6 @@ def parse_licel_group(filepaths: list[str], logger: logging.Logger) -> dict:
         "channel_metadata": channel_metadata,
         "accepted_files": accepted_files,
         "accepted_indices": accepted_indices,
+        "accepted_file_manifest": accepted_file_manifest,
         "rejected_files": rejected_files,
     }

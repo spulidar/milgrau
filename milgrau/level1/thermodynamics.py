@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -412,6 +414,9 @@ def integrate_thermodynamics(
     pressure_rows: list[np.ndarray] = []
     source_types: list[str] = []
     hourly_observation_sources: list[str] = []
+    hourly_source_files: list[str] = []
+    hourly_source_file_sha256: list[str] = []
+    hourly_source_target_times: list[str] = []
     radio_observation_sources: set[str] = set()
     radio_archives: set[str] = set()
     missed_wyoming_targets: set[datetime] = set()
@@ -482,6 +487,12 @@ def integrate_thermodynamics(
                 pressure_rows.append(pressure_hpa)
                 source_types.append("era5")
                 hourly_observation_sources.append("none")
+                raw_era5_file = str(metadata.get("cache_file", "")).strip()
+                hourly_source_files.append(Path(raw_era5_file).name if raw_era5_file else "")
+                hourly_source_file_sha256.append(str(metadata.get("source_file_sha256", "")).strip())
+                hourly_source_target_times.append(
+                    str(metadata.get("analysis_datetime_utc", "")).strip()
+                )
                 source_time_delta_hours.append(float(metadata.get("time_delta_hours", 0.0)))
                 fallback_fractions.append(float(fallback_fraction))
                 source_min_altitude.append(float(metadata.get("source_profile_min_altitude_asl_m", np.nan)))
@@ -547,6 +558,21 @@ def integrate_thermodynamics(
                 source_types.append("radiosonde")
                 observation_origin = "igra2" if metadata.get("historical_archive") else "wyoming_siphon"
                 hourly_observation_sources.append(observation_origin)
+                raw_csv_name = str(metadata.get("csv_file", "")).strip()
+                csv_basename = Path(raw_csv_name).name if raw_csv_name else ""
+                radio_sha = str(metadata.get("source_file_sha256", "")).strip()
+                if not radio_sha and csv_basename and Path(raw_csv_name).name == raw_csv_name:
+                    cache_candidate = (
+                        resolve_project_path(policy.radiosonde.cache_dir)
+                        / sounding_time.strftime("%Y")
+                        / sounding_time.strftime("%m")
+                        / csv_basename
+                    )
+                    if cache_candidate.is_file() and not cache_candidate.is_symlink():
+                        radio_sha = file_sha256(cache_candidate)
+                hourly_source_files.append(csv_basename)
+                hourly_source_file_sha256.append(radio_sha)
+                hourly_source_target_times.append(sounding_time.isoformat())
                 radio_observation_sources.add(observation_origin)
                 if metadata.get("historical_archive"):
                     radio_archives.add(str(metadata["historical_archive"]))
@@ -570,6 +596,9 @@ def integrate_thermodynamics(
                 pressure_rows.append(pressure_hpa)
                 source_types.append("ussa76")
                 hourly_observation_sources.append("none")
+                hourly_source_files.append("")
+                hourly_source_file_sha256.append("")
+                hourly_source_target_times.append("")
                 source_time_delta_hours.append(np.nan)
                 fallback_fractions.append(1.0)
                 source_min_altitude.append(np.nan)
@@ -611,6 +640,49 @@ def integrate_thermodynamics(
     result["Atmospheric_Observation_Source"].attrs["description"] = (
         "none, wyoming_siphon or igra2; applies only to observed radiosonde hours"
     )
+    result["Atmospheric_Source_File"] = (
+        ("atmosphere_time",), np.asarray(hourly_source_files, dtype=object),
+    )
+    result["Atmospheric_Source_File"].attrs["description"] = (
+        "Portable basename of the backing ERA5 or radiosonde file used for this hour; "
+        "empty for USSA76 or in-memory profiles"
+    )
+    result["Atmospheric_Source_File_SHA256"] = (
+        ("atmosphere_time",), np.asarray(hourly_source_file_sha256, dtype=object),
+    )
+    result["Atmospheric_Source_File_SHA256"].attrs["description"] = (
+        "Lowercase SHA-256 hex digest of the backing atmospheric file bytes used for this hour; "
+        "empty when no backing file exists"
+    )
+    result["Atmospheric_Source_Target_Time_UTC"] = (
+        ("atmosphere_time",), np.asarray(hourly_source_target_times, dtype=object),
+    )
+    result["Atmospheric_Source_Target_Time_UTC"].attrs["description"] = (
+        "UTC timestamp of the ERA5 analysis hour or observed radiosonde launch used for this hour; "
+        "empty for USSA76"
+    )
+    manifest_entries = [
+        {
+            "atmosphere_time_utc": pd.Timestamp(ts).tz_convert("UTC").isoformat(),
+            "source_type": src_type,
+            "observation_source": obs_src,
+            "target_time_utc": target_utc,
+            "source_file": src_file,
+            "source_file_sha256": src_sha,
+        }
+        for ts, src_type, obs_src, target_utc, src_file, src_sha in zip(
+            atmosphere_times,
+            source_types,
+            hourly_observation_sources,
+            hourly_source_target_times,
+            hourly_source_files,
+            hourly_source_file_sha256,
+            strict=True,
+        )
+    ]
+    result.attrs["atmospheric_sources_manifest_sha256"] = hashlib.sha256(
+        json.dumps(manifest_entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
     result.attrs["atmosphere_selection_reason"] = str(
         config.get("_atmosphere_selection_reason", "configured_priority")
     )

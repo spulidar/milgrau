@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
+from milgrau.provenance import redact_secrets
 from milgrau.scc.backup import (
     archive_remote_measurement, compare_staged_to_archive, remote_fingerprint,
     verify_archive,
@@ -17,6 +18,24 @@ from milgrau.scc.backup import (
 from milgrau.scc.client import SCCAlreadyExists, SCCRemoteError
 from milgrau.scc.packages import validate_upload_package
 from milgrau.scc.state import SubmissionStore, operation_lock, state_root
+
+
+def _client_secret_values(client: Any) -> tuple[str, ...]:
+    creds = getattr(client, "credentials", None)
+    if creds is None:
+        return ()
+    values = [
+        getattr(creds, "website_password", None),
+        getattr(creds, "basic_password", None),
+    ]
+    return tuple(item for item in values if isinstance(item, str) and item)
+
+
+def _format_safe_error(exc: BaseException, client: Any = None) -> str:
+    return redact_secrets(
+        f"{type(exc).__name__}: {exc}",
+        secrets=_client_secret_values(client),
+    )
 
 
 def _verify_recovery_preimage(
@@ -245,7 +264,7 @@ def submit(
             except Exception as exc:
                 store.transition(
                     identity, "uncertain", action="delete_result_uncertain",
-                    error=f"{type(exc).__name__}: {exc}",
+                    error=_format_safe_error(exc, client),
                 )
                 raise
             store.transition(identity, "remote_deleted", action="deletion_confirmed")
@@ -282,7 +301,7 @@ def submit(
         except Exception as exc:
             store.transition(
                 identity, "uncertain", action="upload_result_uncertain",
-                error=f"{type(exc).__name__}: {exc}",
+                error=_format_safe_error(exc, client),
             )
             raise
         # Read the new authoritative record so the journal cannot retain

@@ -790,3 +790,72 @@ def test_o02_build_level0_netcdf_preserves_previous_file_on_write_failure(tmp_pa
         )
     assert file_sha256(output_path) == baseline_sha
     assert not list(tmp_path.glob("*.tmp.nc"))
+
+
+def test_p01_canonical_level0_records_ordered_input_manifest_and_detects_byte_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from milgrau.level0 import processing
+    from milgrau.operations import ExecutionStatus
+    from milgrau.provenance import file_sha256
+
+    m1 = _write_o01_licel(tmp_path / "m1.licel", shots=100, an_payload=[10, 20, 30, 40], pc_payload=[1, 2, 3, 4])
+    m2 = _write_o01_licel(tmp_path / "m2.licel", shots=100, an_payload=[11, 21, 31, 41], pc_payload=[2, 3, 4, 5])
+    dc1 = _write_o01_licel(tmp_path / "dark_01.licel", shots=100, an_payload=[1, 1, 1, 1], pc_payload=[0, 0, 0, 0])
+
+    group_df = pd.DataFrame.from_records([
+        {"filepath": str(m1), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:00:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:05:00Z")},
+        {"filepath": str(m2), "meas_type": "measurements", "start_time_utc": pd.Timestamp("2024-01-01T00:05:00Z"), "stop_time": pd.Timestamp("2024-01-01T00:10:00Z")},
+        {"filepath": str(dc1), "meas_type": "dark_current", "start_time_utc": pd.Timestamp("2023-12-31T23:40:00Z"), "stop_time": pd.Timestamp("2023-12-31T23:45:00Z")},
+    ])
+    config = _o01_processing_config(tmp_path)
+    monkeypatch.setattr(processing, "fetch_group_weather", lambda *_args: _weather_data())
+
+    res1 = processing.process_session_group(
+        SESSION_ID, group_df, config, logging.getLogger("test.p01.first"),
+    )
+    assert res1.status is ExecutionStatus.OK, res1.cause
+    assert res1.output_path is not None
+
+    with xr.open_dataset(res1.output_path) as ds1:
+        names = [str(v) for v in ds1["Input_File_Name"].values]
+        roles = [str(v) for v in ds1["Input_File_Role"].values]
+        sizes = [int(v) for v in ds1["Input_File_Size_Bytes"].values]
+        hashes = [str(v) for v in ds1["Input_File_SHA256"].values]
+        manifest_sha_1 = str(ds1.attrs["source_inputs_manifest_sha256"])
+
+    assert names == ["m1.licel", "m2.licel", "dark_01.licel"]
+    assert roles == ["measurement", "measurement", "dark_current"]
+    assert sizes == [m1.stat().st_size, m2.stat().st_size, dc1.stat().st_size]
+    assert hashes == [file_sha256(m1), file_sha256(m2), file_sha256(dc1)]
+    assert all("/" not in name and "\\" not in name for name in names)
+
+    # Mutate one byte in m2 while preserving filename and mtime.
+    stat_before = m2.stat()
+    _write_o01_licel(m2, shots=100, an_payload=[99, 21, 31, 41], pc_payload=[2, 3, 4, 5])
+    os.utime(m2, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+
+    res2 = processing.process_session_group(
+        SESSION_ID, group_df, config, logging.getLogger("test.p01.second"),
+    )
+    assert res2.status is ExecutionStatus.OK, res2.cause
+    with xr.open_dataset(res2.output_path) as ds2:
+        hashes2 = [str(v) for v in ds2["Input_File_SHA256"].values]
+        manifest_sha_2 = str(ds2.attrs["source_inputs_manifest_sha256"])
+    assert hashes2[1] == file_sha256(m2)
+    assert hashes2[1] != hashes[1]
+    assert manifest_sha_2 != manifest_sha_1
+
+    # SCC export NetCDF must remain strictly SCC-compatible (no extra input_file dim).
+    scc_out = tmp_path / "scc_export.nc"
+    scc_cfg = _config()
+    scc_cfg["_resolved_station"]["scc_available"] = True
+    build_level0_netcdf(
+        str(scc_out), SESSION_ID, _lidar_data(), _group_df(tmp_path, False),
+        _weather_data(), scc_cfg, logging.getLogger("test.p01.scc"), scc_export=True,
+    )
+    with xr.open_dataset(scc_out) as scc_ds:
+        assert "input_file" not in scc_ds.dims
+        assert "Input_File_SHA256" not in scc_ds

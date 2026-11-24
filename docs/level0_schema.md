@@ -103,7 +103,7 @@ The writer/provenance pass records fields such as:
 | `SCC_Ready` | SCC mapping availability; not remote processing success |
 | `Processing_level`, `Pipeline` | Product/pipeline description |
 
-The general provenance writer also records software identity/source revision where available, configuration and station-file identity or hashes, and embedded configuration documents. Compare actual attributes in the product with the [metadata policy](netcdf_metadata_policy.md), particularly for historical products created under earlier versions.
+The general provenance writer records software identity (`software_name`, `software_version`, `source_code_sha256`, and repository revision where available), configuration and station-file filenames, stage-scoped incremental hashes, and embedded configuration documents (`processing_configuration_yaml` and `station_configuration_yaml`, each with a `content_sha256` attribute). Canonical scientific Level 0 products also include an ordered cryptographic input manifest (`Input_File_Name`, `Input_File_Role`, `Input_File_Size_Bytes`, `Input_File_SHA256`, and `source_inputs_manifest_sha256`) covering every accepted measurement and dark-current Licel file. Compare actual attributes in the product with the [metadata policy](netcdf_metadata_policy.md), particularly for historical products created under earlier versions.
 
 ## Only for optional SCC-specific products
 

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from milgrau.provenance import redact_secrets
 from milgrau.scc.packages import validate_upload_package
 from milgrau.scc.state import BLOCKED_RESTART, SubmissionStore, state_root
 from milgrau.scc.workflow import submit
@@ -75,8 +76,9 @@ def submit_batch(
                 raise ValueError("Duplicate staged SCC Measurement_ID.")
             manifest_by_id[identity] = manifest
         except Exception as exc:
+            safe_exc = redact_secrets(str(exc))
             report_line(
-                f"PRECHECK INVALID {path.name}: {type(exc).__name__}: {exc}; "
+                f"PRECHECK INVALID {path.name}: {type(exc).__name__}: {safe_exc}; "
                 "this ID will not be uploaded."
             )
             invalid_ids.add(path.name)
@@ -147,11 +149,19 @@ def submit_batch(
                 report.submitted += 1
                 report_line(f"{prefix}: SUBMITTED — remote API accepted.")
         except Exception as exc:
+            creds = getattr(client, "credentials", None)
+            extra = tuple(
+                item for item in (
+                    getattr(creds, "website_password", None),
+                    getattr(creds, "basic_password", None),
+                ) if isinstance(item, str) and item
+            )
+            safe_exc = redact_secrets(str(exc), secrets=extra)
             report.failed += 1
             report.stopped_at = identity
-            report.error = str(exc)
+            report.error = safe_exc
             report_line(
-                f"{prefix}: STOPPED — {type(exc).__name__}: {exc}. "
+                f"{prefix}: STOPPED — {type(exc).__name__}: {safe_exc}. "
                 "No further IDs will be processed; inspect status/journal first."
             )
             break

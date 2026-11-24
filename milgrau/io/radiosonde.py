@@ -16,6 +16,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from milgrau.io.igra_archive import load_igra2_cached_sounding
 from milgrau.io.paths import resolve_project_path
+from milgrau.provenance import file_sha256
 
 
 def _require_current_siphon() -> str:
@@ -196,7 +197,13 @@ def _cached_sounding(
                     ) if key in sidecar
                 }
                 return _attach_metadata(
-                    cached, {**metadata, "csv_file": candidate_file.name, **source_keys}
+                    cached,
+                    {
+                        **metadata,
+                        "csv_file": candidate_file.name,
+                        "source_file_sha256": file_sha256(candidate_file),
+                        **source_keys,
+                    },
                 )
         except (OSError, ValueError, KeyError, pd.errors.ParserError) as exc:
             logger.warning("radiosonde CSV cache unusable | %s | %s", candidate_file.name, exc)
@@ -211,6 +218,7 @@ def _cached_sounding(
     metadata["time_delta_hours"] = abs((target_dt - measurement_dt).total_seconds()) / 3600.0
     cache_path.mkdir(parents=True, exist_ok=True)
     historical.to_csv(cache_file, index=False)
+    metadata["source_file_sha256"] = file_sha256(cache_file)
     metadata_file.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     logger.debug("IGRA2 historical radiosonde saved as hourly CSV: %s", cache_filename)
     return _attach_metadata(historical, metadata)
@@ -308,6 +316,7 @@ def fetch_wyoming_radiosonde(
                 "download_datetime_utc": datetime.now(timezone.utc).isoformat(),
             }
             usable.to_csv(output, index=False)
+            metadata["source_file_sha256"] = file_sha256(output)
             _metadata_file_for(output).write_text(json.dumps(metadata, indent=2), encoding="utf-8")
             return _attach_metadata(usable, metadata)
         for candidate in candidates:
@@ -356,6 +365,7 @@ def fetch_wyoming_radiosonde(
     metadata = {
         **default_metadata,
         "download_datetime_utc": datetime.now(timezone.utc).isoformat(),
+        "source_file_sha256": file_sha256(cache_file),
     }
     metadata_file.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     logger.debug("radiosonde cached: %s", cache_filename)
