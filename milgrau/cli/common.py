@@ -56,10 +56,16 @@ def run_guarded(stage: str, logger: logging.Logger, operation: Callable[[], Exec
 def finish_cli(name: str, summary: ExecutionSummary, logger: logging.Logger) -> int:
     """Log an operator-friendly summary and return the shell exit code."""
     counts = summary.counts
-    bind_log_context(logger, stage="summary").info(
+    summary_logger = bind_log_context(logger, stage="summary")
+    summary_logger.info(
         "%d processed | %d skipped | %d with errors",
         counts[ExecutionStatus.OK],
         counts[ExecutionStatus.SKIPPED],
         counts[ExecutionStatus.ERROR],
     )
+    if summary.partial_count > 0:
+        summary_logger.warning(
+            "%d partial product(s) present (missing wavelength/block coverage); inspect product metadata",
+            summary.partial_count,
+        )
     return int(summary.exit_code)

@@ -151,16 +151,43 @@ class Catalog:
             for item in session["_products"]
         ]
 
+    def _safe_file_path(self, path: Path) -> Path | None:
+        """Verify path is a regular non-symlink file inside self.root with no symlinked ancestors."""
+        try:
+            if path.is_symlink() or not path.is_file():
+                return None
+            current = path.parent
+            while True:
+                if current.is_symlink():
+                    return None
+                if current == self.root:
+                    break
+                if current.parent == current:
+                    return None
+                current = current.parent
+            resolved = path.resolve(strict=True)
+            if not resolved.is_relative_to(self.root):
+                return None
+            return resolved
+        except OSError:
+            return None
+
     def resolve(self, session_id: str, product_id: str, *, level: int = 1) -> Path:
+        if (
+            not product_id
+            or "/" in product_id
+            or "\\" in product_id
+            or ".." in product_id
+            or "\x00" in product_id
+        ):
+            raise KeyError("Produto inválido")
         self._refresh()
         session = self._sessions.get(session_id)
         if session is None:
             raise KeyError("Sessão não encontrada")
         for entry in session["_products"]:
             if entry["id"] == product_id and entry["level"] == level:
-                path = entry["_path"]
-                if path.is_file() and not path.is_symlink():
-                    resolved = path.resolve()
-                    if resolved.is_relative_to(self.root):
-                        return resolved
+                resolved = self._safe_file_path(entry["_path"])
+                if resolved is not None:
+                    return resolved
         raise KeyError("Produto L1 não encontrado nesta sessão")

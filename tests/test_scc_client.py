@@ -661,3 +661,34 @@ def test_invalid_replacement_and_recovery_flags_stop_before_staging(
     assert touched == []
     err = capsys.readouterr().err
     assert "--replace-existing" in err and "--resume-after-delete" in err
+
+
+def test_o07_scc_credentials_and_transport_never_leak_canary_secrets() -> None:
+    web_canary = "WEB_CANARY_SECRET_8472"
+    basic_canary = "BASIC_CANARY_SECRET_9183"
+    creds = SCCCredentials("person", web_canary, "basic_user", basic_canary)
+
+    assert web_canary not in repr(creds)
+    assert basic_canary not in repr(creds)
+
+    with pytest.raises(ValueError, match="credential-free HTTPS origin") as exc_info:
+        SCCClient(f"https://alice:{web_canary}@scc.example.test/", creds, session=FakeSession())
+    assert web_canary not in str(exc_info.value)
+
+    # Off-origin GET redirect must refuse without sending requests or leaking canary.
+    fake = FakeSession()
+    orig_get = fake.get
+
+    def evil_get(url, **kwargs):
+        if "/api/v1/measurements/" in url:
+            return FakeResponse(302, url, location="https://evil.example.test/steal")
+        return orig_get(url, **kwargs)
+
+    fake.get = evil_get
+    client = SCCClient("https://scc.example.test/", creds, get_retries=0, session=fake)
+    with pytest.raises(SCCRemoteError, match="Could not retrieve SCC") as get_exc:
+        client.measurement(IDENTITY)
+    assert "outside its HTTPS origin" in str(get_exc.value.__cause__)
+    assert web_canary not in str(get_exc.value)
+    assert basic_canary not in str(get_exc.value)
+    assert all("evil.example.test" not in url for url, _ in fake.gets)

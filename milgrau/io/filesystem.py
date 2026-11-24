@@ -94,6 +94,22 @@ def _quarantine_sidecar_path(destination: Path) -> Path:
     return destination.with_name(f"{destination.name}.json")
 
 
+def _write_sidecar_atomically(sidecar: Path, metadata: dict[str, object]) -> None:
+    """Write a quarantine JSON sidecar atomically via sibling temp file + os.replace."""
+    tmp_sidecar = sidecar.parent / f".{sidecar.name}.{os.getpid()}.tmp"
+    try:
+        tmp_sidecar.write_text(
+            json.dumps(metadata, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        os.replace(tmp_sidecar, sidecar)
+    finally:
+        try:
+            tmp_sidecar.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def quarantine_file(
     path: str | Path,
     quarantine_root: str | Path,
@@ -107,8 +123,10 @@ def quarantine_file(
     """Explicitly move one file into an auditable retained-evidence quarantine.
 
     Quarantine is never triggered by raw discovery. The caller must supply a
-    reason. Each retained file receives a JSON sidecar with origin, timestamp,
-    content hash, size, stage, and optional session identifier.
+    reason. Each retained file records a write-ahead JSON intent sidecar
+    (origin, timestamp, content hash, size, stage, and optional session ID)
+    BEFORE moving the file, then finalizes it atomically so a sidecar failure
+    never leaves a moved file unrecorded.
     """
     source = Path(path)
     quarantine = Path(quarantine_root)
@@ -133,14 +151,16 @@ def quarantine_file(
         bucket = _quarantine_bucket(quarantine, when_utc, reason_text)
         destination = _quarantine_destination(source, bucket)
         sidecar = _quarantine_sidecar_path(destination)
+        intent_written = False
+        moved = False
         try:
             source_hash = _file_sha256(source)
             source_size = int(source.stat().st_size)
             original_path = str(source.absolute())
             ensure_directories(bucket)
-            shutil.move(str(source), str(destination))
-            metadata = {
+            metadata: dict[str, object] = {
                 "schema_version": 1,
+                "status": "pending_move",
                 "quarantined_at_utc": when_utc.isoformat(),
                 "reason": reason_text,
                 "reason_slug": _reason_slug(reason_text),
@@ -152,7 +172,14 @@ def quarantine_file(
                 "size_bytes": source_size,
                 "session_id": session_id,
             }
-            sidecar.write_text(json.dumps(metadata, indent=2, sort_keys=True), encoding="utf-8")
+            # Write intent + hash BEFORE moving so a sidecar write failure
+            # never moves the raw file without an audit record.
+            _write_sidecar_atomically(sidecar, metadata)
+            intent_written = True
+            shutil.move(str(source), str(destination))
+            moved = True
+            metadata["status"] = "quarantined"
+            _write_sidecar_atomically(sidecar, metadata)
             result = ExecutionResult.success(
                 "filesystem.quarantine",
                 "File quarantined with audit sidecar",
@@ -167,6 +194,18 @@ def quarantine_file(
                 },
             )
         except Exception as exc:
+            if not moved and intent_written:
+                try:
+                    sidecar.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            elif moved and destination.exists() and not source.exists():
+                try:
+                    shutil.move(str(destination), str(source))
+                    sidecar.unlink(missing_ok=True)
+                except OSError:
+                    # Leave durable pending_move intent sidecar in place for recovery.
+                    pass
             result = ExecutionResult.failure(
                 "filesystem.quarantine",
                 "Could not quarantine file with audit metadata",

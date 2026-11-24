@@ -289,3 +289,49 @@ def test_regime_weather_uses_union_of_source_segments_not_intervening_night() ->
     assert pd.Timestamp("2025-01-02T09:00:00Z") in selected_times
     assert pd.Timestamp("2025-01-02T10:00:00Z") in selected_times
     assert pd.Timestamp("2025-01-01T20:00:00Z") not in selected_times
+
+
+def test_o05_all_unreadable_inputs_fail_explicitly_and_write_rejection_manifest(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    bad1 = tmp_path / "bad_01.licel"
+    bad2 = tmp_path / "bad_02.licel"
+    bad1.write_bytes(b"corrupt-header-1")
+    bad2.write_bytes(b"corrupt-header-2")
+    group = pd.DataFrame(
+        {
+            "meas_type": ["measurements", "measurements"],
+            "filepath": [str(bad1), str(bad2)],
+            "start_time_utc": [
+                pd.Timestamp("2024-01-01T12:00:00Z"),
+                pd.Timestamp("2024-01-01T12:05:00Z"),
+            ],
+        }
+    )
+
+    result = processing.process_session_group(SESSION_ID, group, _config(tmp_path), _logger())
+
+    assert result.status is ExecutionStatus.ERROR
+    assert result.fatal is False
+    assert result.stage == "level0.parse"
+    assert result.metadata["reason_code"] == "all_inputs_unreadable"
+    assert result.metadata["rejected_file_count"] == 2
+    manifest_path = Path(str(result.metadata["rejection_manifest"]))
+    assert manifest_path.is_file()
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert payload["session_id"] == SESSION_ID
+    assert payload["accepted_file_count"] == 0
+    assert payload["rejected_file_count"] == 2
+    assert [item["filename"] for item in payload["rejected_files"]] == [
+        "bad_01.licel",
+        "bad_02.licel",
+    ]
+    assert all(len(item["sha256"]) == 64 for item in payload["rejected_files"])
+    assert all("/" not in item["filename"] for item in payload["rejected_files"])
+    # Distinct from no-input-files SKIPPED
+    empty_group = pd.DataFrame({"meas_type": ["dark_current"], "filepath": [str(tmp_path / "dark")]})
+    empty_result = processing.process_session_group(SESSION_ID, empty_group, _config(tmp_path), _logger())
+    assert empty_result.status is ExecutionStatus.SKIPPED
+    assert empty_result.metadata["reason_code"] == "no_input_files"

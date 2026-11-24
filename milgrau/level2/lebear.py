@@ -103,6 +103,7 @@ def level2_output_is_current(
     output_tag: str | None = None,
     regime: str | None = None,
     segment_id: str | None = None,
+    retry_partial: bool = False,
 ) -> bool:
     """Return whether one Level 2 output is intact and current."""
     del start_utc, stop_utc, output_tag, regime, segment_id
@@ -118,12 +119,15 @@ def level2_output_is_current(
         source_level1_sha256 = file_sha256(nc_file)
         with xr.open_dataset(output, cache=False) as ds:
             validate_level2_contract(ds)
+            product_status = str(ds.attrs.get("product_status", ""))
+            if retry_partial and product_status == "partial":
+                return False
             if (
                 str(ds.attrs.get("level2_product_schema_version", ""))
                 != LEVEL2_PRODUCT_SCHEMA_VERSION
                 or str(ds.attrs.get("source_level1_sha256", ""))
                 != source_level1_sha256
-                or str(ds.attrs.get("product_status", "")) not in {"success", "partial"}
+                or product_status not in {"success", "partial"}
                 or "requested_wavelengths" not in ds
             ):
                 return False
@@ -216,6 +220,7 @@ def _product_execution_metadata(ds_l2: xr.Dataset) -> dict[str, Any]:
     requested = _wavelength_values(ds_l2, "requested_wavelengths")
     processed = _wavelength_values(ds_l2, "processed_wavelengths")
     failed = _wavelength_values(ds_l2, "failed_wavelengths")
+    product_status = str(ds_l2.attrs.get("product_status", ""))
     return {
         "requested_wavelengths": ",".join(str(value) for value in requested),
         "processed_wavelengths": ",".join(str(value) for value in processed),
@@ -224,8 +229,18 @@ def _product_execution_metadata(ds_l2: xr.Dataset) -> dict[str, Any]:
         "processed_wavelength_count": len(processed),
         "failed_wavelength_count": len(failed),
         "product_completeness": str(ds_l2.attrs.get("product_completeness", "")),
-        "product_status": str(ds_l2.attrs.get("product_status", "")),
+        "product_status": product_status,
+        "is_partial": bool(failed) or product_status == "partial",
     }
+
+
+def _reused_level2_metadata(output_path: Path) -> dict[str, Any]:
+    """Read partial/status metadata from a current Level 2 product for operational summaries."""
+    try:
+        with xr.open_dataset(output_path, cache=False) as ds:
+            return _product_execution_metadata(ds)
+    except (OSError, KeyError, ValueError, RuntimeError):
+        return {}
 
 
 def process_single_level1_file(
@@ -469,16 +484,28 @@ def process_level_2(config: Mapping[str, Any], logger: logging.Logger) -> Execut
         file_logger = bind_log_context(logger, session_id=session_id)
         output_path = level2_output_path(file_path)
         if incremental and level2_output_is_current(file_path, output_path, config):
-            bind_log_context(file_logger, stage="skip").info(
-                "up to date | %s", output_path.name
-            )
+            reused_meta = _reused_level2_metadata(output_path)
+            if reused_meta.get("is_partial"):
+                bind_log_context(file_logger, stage="skip").warning(
+                    "up to date (partial; failed=%s) | %s",
+                    reused_meta.get("failed_wavelengths", "-"),
+                    output_path.name,
+                )
+            else:
+                bind_log_context(file_logger, stage="skip").info(
+                    "up to date | %s", output_path.name
+                )
             skipped_results.append(
                 ExecutionResult.skipped(
                     "level2.incremental",
-                    "Level 2 is up to date",
+                    (
+                        "Level 2 is up to date (partial product)"
+                        if reused_meta.get("is_partial")
+                        else "Level 2 is up to date"
+                    ),
                     input_path=file_path,
                     output_path=output_path,
-                    metadata={"pipeline": "L2", "session_id": session_id},
+                    metadata={"pipeline": "L2", "session_id": session_id, **reused_meta},
                 )
             )
             if level2_figures_enabled(config):

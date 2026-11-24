@@ -195,3 +195,38 @@ def test_radiosonde_only_overrides_12h_only_not_normal_qa_policy() -> None:
     ] == 6.0
     assert radio["level1"]["atmosphere"]["source_priority"] == ["radiosonde", "ussa76"]
     assert ordinary["level1"]["atmosphere"]["source_priority"] == ["era5", "radiosonde", "ussa76"]
+
+
+def test_o04_execution_summary_and_finish_cli_surface_partial_products(caplog) -> None:
+    import logging
+    from milgrau.cli.common import finish_cli
+    from milgrau.operations import ExecutionResult, ExecutionSummary
+
+    partial_res = ExecutionResult.success(
+        "level2.write",
+        "Partial Level 2 written atomically",
+        metadata={
+            "pipeline": "L2",
+            "product_status": "partial",
+            "is_partial": True,
+            "failed_wavelengths": "355",
+        },
+    )
+    ok_res = ExecutionResult.success(
+        "level2.complete",
+        "Complete Level 2 generated",
+        metadata={"pipeline": "L2", "product_status": "success", "is_partial": False},
+    )
+    summary = ExecutionSummary.from_results([partial_res, ok_res])
+    assert summary.partial_count == 1
+    assert summary.partial_results == (partial_res,)
+    assert summary.to_dict()["partial_count"] == 1
+
+    logger = logging.getLogger("test.o04.finish")
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        code = finish_cli("milgrau-lebear", summary, logger)
+    assert code == 0
+    assert any(
+        record.levelno == logging.WARNING and "1 partial product(s)" in record.getMessage()
+        for record in caplog.records
+    )

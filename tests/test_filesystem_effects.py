@@ -259,3 +259,63 @@ def test_scan_raw_files_missing_root_has_no_side_effects(tmp_path: Path) -> None
     assert logger.messages == [
         f"ERROR: Raw data directory not found: {raw_root}",
     ]
+
+
+def test_o05_quarantine_write_ahead_sidecar_failure_never_moves_source(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import milgrau.io.filesystem as fs
+
+    source = tmp_path / "raw_keep.licel"
+    source.write_bytes(b"precious-raw-bytes")
+    quarantine_root = tmp_path / "quarantine"
+
+    def fail_sidecar(*_args, **_kwargs):
+        raise PermissionError("sidecar directory read-only")
+
+    monkeypatch.setattr(fs, "_write_sidecar_atomically", fail_sidecar)
+    result = quarantine_file(source, quarantine_root, reason="corrupt header")
+
+    assert result.status is ExecutionStatus.ERROR
+    assert isinstance(result.cause, PermissionError)
+    # Raw source MUST still be untouched at its original path.
+    assert source.is_file()
+    assert source.read_bytes() == b"precious-raw-bytes"
+    assert not list(quarantine_root.rglob("raw_keep.licel"))
+
+
+def test_o05_quarantine_records_finalized_status_and_rolls_back_on_finalize_error(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import milgrau.io.filesystem as fs
+
+    source = tmp_path / "raw_rollback.licel"
+    source.write_bytes(b"rollback-test-bytes")
+    quarantine_root = tmp_path / "quarantine"
+    real_write = fs._write_sidecar_atomically
+    calls = {"count": 0}
+
+    def fail_on_second_write(sidecar: Path, metadata: dict) -> None:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            assert metadata["status"] == "pending_move"
+            real_write(sidecar, metadata)
+            return
+        raise OSError("disk full during finalize")
+
+    monkeypatch.setattr(fs, "_write_sidecar_atomically", fail_on_second_write)
+    failed = quarantine_file(source, quarantine_root, reason="test rollback")
+    assert failed.status is ExecutionStatus.ERROR
+    assert source.is_file()
+    assert source.read_bytes() == b"rollback-test-bytes"
+
+    # Normal quarantine succeeds with finalized status and exact sha256.
+    monkeypatch.setattr(fs, "_write_sidecar_atomically", real_write)
+    ok = quarantine_file(source, quarantine_root, reason="test rollback")
+    assert ok.status is ExecutionStatus.OK
+    sidecar = Path(str(ok.metadata["sidecar"]))
+    meta = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert meta["status"] == "quarantined"
+    assert meta["sha256"] == sha256(b"rollback-test-bytes").hexdigest()

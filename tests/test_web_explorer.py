@@ -175,3 +175,54 @@ def test_cli_starts_web_server_without_streamlit(monkeypatch) -> None:
     assert seen["config"] == "config.yaml"
     assert seen["host"] == "127.0.0.1"
     assert seen["port"] == 8765
+
+
+def test_o09_explorer_blocks_symlinks_traversal_absolute_paths_swap_and_post(
+    prepared,
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    from milgrau.cli import explorer
+
+    config_path, source, folder = prepared
+    outside_secret = tmp_path / "outside_secret_L1.nc"
+    outside_secret.write_bytes(source.read_bytes())
+
+    # External symlink inside session directory must never be served.
+    symlink_product = folder / f"{SESSION}_symlink_L1.nc"
+    symlink_product.symlink_to(outside_secret)
+
+    app = create_app(str(config_path))
+    client = TestClient(app)
+    root = f"/api/sessions/{SESSION}"
+
+    products = client.get(root + "/products").json()["products"]
+    assert all(p["id"] != symlink_product.name for p in products)
+
+    # Reject traversal, absolute paths, URL-encoded traversal, and symlinked product.
+    for bad_product in (
+        "../../config.yaml",
+        "%2e%2e/%2e%2e/config.yaml",
+        str(outside_secret),
+        symlink_product.name,
+        f"{SESSION}_L1.nc\x00",
+    ):
+        resp = client.get(root + "/options", params={"product": bad_product})
+        assert resp.status_code == 404, bad_product
+
+    # Mutating HTTP verbs must be rejected (read-only API).
+    assert client.post(root + "/products").status_code == 405
+    assert client.delete(root + "/products").status_code == 405
+
+    # Concurrent swap: replace legitimate registered product with external symlink after refresh.
+    source.unlink()
+    source.symlink_to(outside_secret)
+    assert client.get(root + "/options", params={"product": f"{SESSION}_L1.nc"}).status_code == 404
+
+    # Non-loopback CLI host emits an explicit proxy/authentication warning.
+    monkeypatch.setattr("sys.argv", ["milgrau-explorer", "--host", "0.0.0.0"])
+    monkeypatch.setattr(explorer, "create_app", lambda _cfg: object())
+    monkeypatch.setattr(explorer.uvicorn, "run", lambda _app, **_kw: None)
+    assert explorer.main() == 0
+    assert "non-loopback" in capsys.readouterr().err

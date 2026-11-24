@@ -216,10 +216,25 @@ class ExecutionSummary:
             return ExitCode.FATAL
         return ExitCode.ERROR
 
+    @property
+    def partial_results(self) -> tuple[ExecutionResult, ...]:
+        """Return results explicitly flagged as partial scientific outputs."""
+        return tuple(
+            result
+            for result in self.results
+            if result.metadata.get("is_partial") is True
+            or str(result.metadata.get("product_status", "")).strip().lower() == "partial"
+        )
+
+    @property
+    def partial_count(self) -> int:
+        return len(self.partial_results)
+
     def to_dict(self) -> dict[str, object]:
         return {
             "overall_status": self.overall_status.value,
             "exit_code": int(self.exit_code),
             "counts": {status.value: count for status, count in self.counts.items()},
+            "partial_count": self.partial_count,
             "results": [result.to_dict() for result in self.results],
         }

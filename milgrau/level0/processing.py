@@ -518,6 +518,59 @@ def _write_scc_exports(
         )
     return outputs
 
+def _write_rejection_manifest(
+    out_dir: Path,
+    session_id: str,
+    rejected_files: list[dict[str, str]],
+    *,
+    accepted_count: int,
+) -> Path:
+    """Persist an atomic, host-path-free JSON manifest of rejected Level 0 inputs."""
+    import json
+    from milgrau.provenance import file_sha256
+
+    ensure_directories(out_dir)
+    manifest_path = out_dir / f"{session_id}_L0_rejections.json"
+    entries: list[dict[str, Any]] = []
+    for item in rejected_files:
+        raw_path = str(item.get("filepath", ""))
+        candidate = Path(raw_path) if raw_path else None
+        size_bytes = -1
+        sha256_hex = ""
+        if candidate is not None and candidate.is_file():
+            try:
+                size_bytes = int(candidate.stat().st_size)
+                sha256_hex = file_sha256(candidate)
+            except OSError:
+                size_bytes = -1
+                sha256_hex = ""
+        entries.append(
+            {
+                "filename": candidate.name if candidate is not None else "",
+                "size_bytes": size_bytes,
+                "sha256": sha256_hex,
+                "reason": str(item.get("reason", "unreadable_or_incompatible")),
+            }
+        )
+    payload = {
+        "schema_version": 1,
+        "session_id": session_id,
+        "accepted_file_count": int(accepted_count),
+        "rejected_file_count": len(entries),
+        "rejected_files": entries,
+    }
+    tmp_manifest = out_dir / f".{manifest_path.name}.{os.getpid()}.tmp.json"
+    try:
+        tmp_manifest.write_text(
+            json.dumps(payload, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        os.replace(tmp_manifest, manifest_path)
+    finally:
+        _unlink_quietly(tmp_manifest)
+    return manifest_path
+
+
 def process_session_group(
     session_id: str,
     group_df: pd.DataFrame,
@@ -558,21 +611,52 @@ def process_session_group(
                 stage,
                 "No measurement files found",
                 output_path=netcdf_path,
-                metadata={"pipeline": "L0", "session_id": session_id},
+                metadata={
+                    "pipeline": "L0",
+                    "session_id": session_id,
+                    "reason_code": "no_input_files",
+                },
             )
         stage = "level0.parse"
         parse_logger = bind_log_context(logger, stage="parse")
         lidar_data_tensors = parse_licel_group(files_meas, parse_logger)
+        rejected_files = list(lidar_data_tensors.get("rejected_files", []))
         if not lidar_data_tensors.get("tensors"):
-            return ExecutionResult.skipped(
+            effective_rejected = rejected_files or [
+                {"filepath": str(path), "reason": "unreadable_licel_file"}
+                for path in files_meas
+            ]
+            manifest_path = _write_rejection_manifest(
+                out_dir,
+                session_id,
+                effective_rejected,
+                accepted_count=0,
+            )
+            parse_logger.error(
+                "all %d measurement file(s) failed Licel binary parse; rejection manifest written to %s",
+                len(effective_rejected),
+                manifest_path.name,
+            )
+            return ExecutionResult.failure(
                 stage,
-                "No valid lidar tensors parsed",
+                "No readable measurement files could be parsed",
+                fatal=False,
                 input_path=files_meas[0],
                 output_path=netcdf_path,
-                metadata={"pipeline": "L0", "session_id": session_id},
+                cause=ValueError(
+                    f"All {len(effective_rejected)} measurement file(s) failed Licel parse."
+                ),
+                duration_seconds=time.perf_counter() - started_at,
+                metadata={
+                    "pipeline": "L0",
+                    "session_id": session_id,
+                    "reason_code": "all_inputs_unreadable",
+                    "rejected_file_count": len(effective_rejected),
+                    "rejection_manifest": str(manifest_path),
+                },
             )
         accepted_indices = lidar_data_tensors.get("accepted_indices")
-        rejected_files = list(lidar_data_tensors.get("rejected_files", []))
+        rejection_manifest_path: Path | None = None
         if accepted_indices is not None:
             first_tensor = np.asarray(next(iter(lidar_data_tensors["tensors"].values())))
             if len(accepted_indices) != int(first_tensor.shape[0]):
@@ -586,10 +670,17 @@ def process_session_group(
         else:
             group_df = pd.concat([df_meas, df_other], ignore_index=True)
         if rejected_files:
+            rejection_manifest_path = _write_rejection_manifest(
+                out_dir,
+                session_id,
+                rejected_files,
+                accepted_count=len(files_meas),
+            )
             parse_logger.warning(
-                "rejected %d/%d measurement file(s) during Licel binary parse",
+                "rejected %d/%d measurement file(s) during Licel binary parse (manifest: %s)",
                 len(rejected_files),
                 len(files_meas) + len(rejected_files),
+                rejection_manifest_path.name,
             )
         parse_logger.debug(
             "files=%d | rejected=%d | channels=%d",
@@ -664,6 +755,8 @@ def process_session_group(
             "rejected_file_count": len(rejected_files),
             "level0_channel_count": len(lidar_data_tensors.get("channels", [])),
         }
+        if rejection_manifest_path is not None:
+            result_metadata["rejection_manifest"] = str(rejection_manifest_path)
         if scc_error is not None:
             result_metadata["scc_staging_error"] = scc_error
         resolved_station = effective_config.get("_resolved_station")
