@@ -9,6 +9,11 @@ from typing import Final
 import numpy as np
 import xarray as xr
 
+from milgrau.scientific import (
+    LEVEL0_SUPPORTED_SCHEMA_VERSIONS,
+    LEVEL1_SUPPORTED_SCHEMA_VERSIONS,
+)
+
 LEVEL0_SURFACE_WEATHER_VARIABLES: Final[tuple[str, ...]] = (
     "Surface_Temperature_C",
     "Surface_Pressure_hPa",
@@ -199,8 +204,31 @@ def _validate_level0_background_contract(ds: xr.Dataset) -> None:
                     )
 
 
+def _validate_product_schema_version(
+    ds: xr.Dataset,
+    *,
+    attr_name: str,
+    supported_versions: frozenset[str],
+    product_name: str,
+) -> None:
+    """Allow legacy pre-versioned or supported schema versions read-only; reject unknown versions."""
+    raw = ds.attrs.get(attr_name, "")
+    version = str(raw).strip() if raw is not None else ""
+    if version not in supported_versions:
+        raise ValueError(
+            f"Unsupported {product_name} schema version {version!r} ({attr_name}); "
+            f"supported versions: {sorted(v for v in supported_versions if v)}."
+        )
+
+
 def validate_level0_contract(ds: xr.Dataset) -> None:
     """Validate the Level 0 structure required by LIPANCORA and SCC handoff."""
+    _validate_product_schema_version(
+        ds,
+        attr_name="level0_product_schema_version",
+        supported_versions=LEVEL0_SUPPORTED_SCHEMA_VERSIONS,
+        product_name="Level 0",
+    )
     _require_variables(ds, LEVEL0_REQUIRED_VARIABLES, "Level 0 file")
     _require_dims(ds, LEVEL0_RAW_DATA_DIMS + ("nb_of_time_scales", "scan_angles"), "Level 0 file")
     _require_exact_dims(ds["Raw_Lidar_Data"], LEVEL0_RAW_DATA_DIMS, "Level 0 Raw_Lidar_Data")
@@ -328,6 +356,12 @@ def _validate_level1_atmosphere(ds: xr.Dataset) -> None:
 
 def validate_level1_contract(ds: xr.Dataset) -> None:
     """Validate Level 1 signals plus the mandatory materialized atmosphere."""
+    _validate_product_schema_version(
+        ds,
+        attr_name="level1_product_schema_version",
+        supported_versions=LEVEL1_SUPPORTED_SCHEMA_VERSIONS,
+        product_name="Level 1",
+    )
     _require_variables(ds, LEVEL1_REQUIRED_VARIABLES, "Level 1 file")
     _require_coords(ds, LEVEL1_CORE_DIMS, "Level 1 file")
     reference = ds["range_corrected_signal"].transpose(*LEVEL1_CORE_DIMS)

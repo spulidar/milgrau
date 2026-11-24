@@ -4,7 +4,17 @@ from __future__ import annotations
 
 from typing import Final
 
+LEVEL0_PRODUCT_SCHEMA_VERSION: Final[str] = "2"
+LEVEL0_SUPPORTED_SCHEMA_VERSIONS: Final[frozenset[str]] = frozenset({"", "1", "2"})
+LEVEL0_METHOD_VERSION: Final[str] = "1"
+
+LEVEL1_PRODUCT_SCHEMA_VERSION: Final[str] = "2"
+LEVEL1_SUPPORTED_SCHEMA_VERSIONS: Final[frozenset[str]] = frozenset({"", "1", "2"})
+LEVEL1_METHOD_VERSION: Final[str] = "1"
+
 LEVEL2_PRODUCT_SCHEMA_VERSION: Final[str] = "9"
+LEVEL2_SUPPORTED_SCHEMA_VERSIONS: Final[frozenset[str]] = frozenset({"9"})
+LEVEL2_METHOD_VERSION: Final[str] = "1"
 LEVEL2_PRODUCT_SCHEMA_CHANGE: Final[str] = (
     "temporal_support_naming_for_session_or_subset_aggregates"
 )

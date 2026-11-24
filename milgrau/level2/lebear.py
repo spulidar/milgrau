@@ -24,6 +24,7 @@ from milgrau.provenance import (
     write_netcdf_provenance,
 )
 from milgrau.scientific import (
+    LEVEL2_METHOD_VERSION,
     LEVEL2_PRODUCT_SCHEMA_VERSION,
     elastic_inversion_algorithm_metadata,
 )
@@ -335,6 +336,7 @@ def process_single_level1_file(
                 "source_level1_sha256": source_level1_sha256,
                 **atmosphere_provenance,
                 "level2_product_schema_version": LEVEL2_PRODUCT_SCHEMA_VERSION,
+                "level2_method_version": LEVEL2_METHOD_VERSION,
                 "monte_carlo_random_seed": int(kfs_cfg["random_seed"]),
                 "monte_carlo_iterations": int(kfs_cfg["monte_carlo_iterations"]),
                 "kfs_reference_boundary_model": "beta_total_ref=beta_mol_ref*(1+f)",

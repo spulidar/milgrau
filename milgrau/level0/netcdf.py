@@ -603,7 +603,7 @@ def _write_lr_input(ds: nc.Dataset, channels: list[str], config: Mapping[str, An
 
     variable = ds.createVariable("LR_Input", "i4", ("channels",))
     variable.long_name = "Lidar-ratio input source for elastic backscatter retrieval"
-    variable.flag_values = "0, 1"
+    variable.flag_values = np.array([0, 1], dtype=np.int32)
     variable.flag_meanings = "external_profile fixed_scc_db_value"
     variable[:] = values
 
@@ -724,7 +724,7 @@ def build_level0_global_attributes(
 def _write_dark_current_availability(ds: nc.Dataset, availability: np.ndarray) -> None:
     var = ds.createVariable("Background_Profile_Available", "i1", ("channels",))
     var.long_name = "Dark-current profile availability by channel"
-    var.flag_values = "0, 1"
+    var.flag_values = np.array([0, 1], dtype=np.int8)
     var.flag_meanings = "not_available available"
     var[:] = availability.astype(np.int8)
 

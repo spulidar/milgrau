@@ -49,8 +49,10 @@ def _read_yaml_file(path: Path, label: str) -> tuple[dict[str, Any], str, str]:
     if not path.exists():
         raise FileNotFoundError(f"{label} file not found: {path}")
     raw_bytes = path.read_bytes()
-    raw_text = raw_bytes.decode("utf-8")
-    raw_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    # Normalize CRLF/CR to LF so load-time snapshots match Path.read_text() and
+    # stay byte-identical across Linux and Windows checkouts.
+    raw_text = raw_bytes.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    raw_sha256 = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
     try:
         payload = yaml.safe_load(raw_text)
     except yaml.YAMLError as exc:

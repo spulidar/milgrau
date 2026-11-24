@@ -826,15 +826,24 @@ def process_single_file(args: tuple[str | Path, Mapping[str, Any], logging.Logge
             validate_level1_contract(staged_ds)
 
         stage = "level1.write"
+        from milgrau.scientific import (
+            LEVEL1_METHOD_VERSION,
+            LEVEL1_PRODUCT_SCHEMA_VERSION,
+        )
+
         provenance_attrs = write_netcdf_provenance(
             staging_path,
             config,
             source_attrs=provenance_source,
-            extra_attrs=stage_provenance_attrs(
-                "level1",
-                config,
-                source_sha256=source_level0_sha256,
-            ),
+            extra_attrs={
+                "level1_product_schema_version": LEVEL1_PRODUCT_SCHEMA_VERSION,
+                "level1_method_version": LEVEL1_METHOD_VERSION,
+                **stage_provenance_attrs(
+                    "level1",
+                    config,
+                    source_sha256=source_level0_sha256,
+                ),
+            },
         )
         os.replace(staging_path, save_path)
         staging_path = None

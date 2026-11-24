@@ -146,3 +146,76 @@ def test_validate_level1_contract_rejects_nonfinite_atmosphere() -> None:
     ds["Atmospheric_Pressure_hPa"][0, 0] = np.nan
     with pytest.raises(ValueError, match="Atmospheric_Pressure_hPa"):
         validate_level1_contract(ds)
+
+
+def test_p05_schema_version_policy_allows_legacy_and_rejects_unknown_versions() -> None:
+    # Legacy pre-versioned L0 and L1 (no schema attr) remain readable read-only.
+    ds_l0_legacy = _minimal_level0()
+    validate_level0_contract(ds_l0_legacy)
+    ds_l0_v2 = _minimal_level0()
+    ds_l0_v2.attrs["level0_product_schema_version"] = "2"
+    validate_level0_contract(ds_l0_v2)
+    ds_l0_bad = _minimal_level0()
+    ds_l0_bad.attrs["level0_product_schema_version"] = "999"
+    with pytest.raises(ValueError, match="Unsupported Level 0 schema version"):
+        validate_level0_contract(ds_l0_bad)
+
+    ds_l1_legacy = _add_level1_atmosphere(_level1_signals())
+    validate_level1_contract(ds_l1_legacy)
+    ds_l1_v2 = _add_level1_atmosphere(_level1_signals())
+    ds_l1_v2.attrs["level1_product_schema_version"] = "2"
+    validate_level1_contract(ds_l1_v2)
+    ds_l1_bad = _add_level1_atmosphere(_level1_signals())
+    ds_l1_bad.attrs["level1_product_schema_version"] = "999"
+    with pytest.raises(ValueError, match="Unsupported Level 1 schema version"):
+        validate_level1_contract(ds_l1_bad)
+
+
+def test_p03_level1_diagnostics_flag_values_are_cf_numeric_matching_dtype() -> None:
+    from milgrau.level1.diagnostics import LEVEL1_SIGNAL_VARIABLE_ATTRS, finalize_correction_dataset
+
+    flag_vals = LEVEL1_SIGNAL_VARIABLE_ATTRS["pc_saturation_mask"]["flag_values"]
+    assert isinstance(flag_vals, np.ndarray) and flag_vals.dtype == np.int8
+    np.testing.assert_array_equal(flag_vals, np.array([0, 1], dtype=np.int8))
+
+    time = pd.date_range("2024-01-01", periods=2)
+    ds = xr.Dataset(
+        {"pc_saturation_mask": (("channel", "time", "altitude"), np.zeros((1, 2, 3), dtype=np.int8))},
+        coords={"channel": ["532.PC"], "time": time, "altitude": np.array([10.0, 20.0, 30.0])},
+    )
+    ones_t = xr.DataArray(np.zeros(2, dtype=np.float32), dims=("time",), coords={"time": time})
+    diag = {
+        "channel": "532.PC",
+        "deadtime_correction_applied": 1,
+        "calibration_assumed_neutral": 0,
+        "deadtime_min_denominator_observed": 0.9,
+        "deadtime_raw_min_denominator_observed": 0.9,
+        "deadtime_min_denominator_allowed": 0.05,
+        "pc_saturation_characterized": 0,
+        "pc_saturation_rate_limit_mhz": np.nan,
+        "bin_shift_bins": 0,
+        "deadtime_clipping_fraction": ones_t,
+        "deadtime_raw_clipping_fraction": ones_t,
+        "pc_observed_rate_mhz_max": ones_t,
+        "pc_saturation_fraction": ones_t,
+        "bin_shift_invalid_fraction": ones_t,
+        "background_estimate": ones_t,
+        "background_standard_error": ones_t,
+        "background_robust_scale": ones_t,
+        "background_valid_bins": ones_t.astype(np.int32),
+        "background_outlier_fraction": ones_t,
+        "background_estimator": "median_mad",
+    }
+    out = finalize_correction_dataset(ds, [("532.PC", 1, 1)], [diag])
+    for name in (
+        "pc_saturation_mask",
+        "channel_correction_success",
+        "dark_current_used",
+        "deadtime_correction_applied",
+        "calibration_assumed_neutral",
+        "pc_saturation_characterized",
+    ):
+        fv = out[name].attrs["flag_values"]
+        assert isinstance(fv, np.ndarray), f"{name}.flag_values must be numeric ndarray"
+        assert fv.dtype == out[name].dtype
+        np.testing.assert_array_equal(fv, np.array([0, 1], dtype=np.int8))

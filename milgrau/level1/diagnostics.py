@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import xarray as xr
 
+_BINARY_INT8_FLAG_VALUES = np.array([0, 1], dtype=np.int8)
 
-LEVEL1_SIGNAL_VARIABLE_ATTRS: dict[str, dict[str, str]] = {
+LEVEL1_SIGNAL_VARIABLE_ATTRS: dict[str, dict[str, Any]] = {
     "signal_pre_background": {
         "long_name": "Instrument-corrected lidar signal before atmospheric-background subtraction",
         "description": (
@@ -44,7 +47,7 @@ LEVEL1_SIGNAL_VARIABLE_ATTRS: dict[str, dict[str, str]] = {
             "detector saturation limit after bin-shift alignment; 0 elsewhere. A zero mask is not evidence of "
             "unsaturated operation when pc_saturation_characterized=0."
         ),
-        "flag_values": "0, 1",
+        "flag_values": _BINARY_INT8_FLAG_VALUES,
         "flag_meanings": "not_flagged physically_saturated",
     },
 }
@@ -72,8 +75,12 @@ def finalize_correction_dataset(
         dims=["channel"],
         coords={"channel": final_channels},
     ).astype(np.int8)
-    final_ds["channel_correction_success"].attrs.update({"flag_values": "0, 1", "flag_meanings": "failed success"})
-    final_ds["dark_current_used"].attrs.update({"flag_values": "0, 1", "flag_meanings": "not_used used"})
+    final_ds["channel_correction_success"].attrs.update(
+        {"flag_values": _BINARY_INT8_FLAG_VALUES, "flag_meanings": "failed success"}
+    )
+    final_ds["dark_current_used"].attrs.update(
+        {"flag_values": _BINARY_INT8_FLAG_VALUES, "flag_meanings": "not_used used"}
+    )
 
     diag_by_channel = {str(record["channel"]): record for record in diagnostic_records}
     final_ds["deadtime_correction_applied"] = xr.DataArray(
@@ -164,10 +171,12 @@ def finalize_correction_dataset(
             dims=["time", "channel"],
             coords={"time": final_ds.time, "channel": final_channels},
         ).astype(dtype)
-    final_ds["deadtime_correction_applied"].attrs.update({"flag_values": "0, 1", "flag_meanings": "not_applied applied"})
+    final_ds["deadtime_correction_applied"].attrs.update(
+        {"flag_values": _BINARY_INT8_FLAG_VALUES, "flag_meanings": "not_applied applied"}
+    )
     final_ds["calibration_assumed_neutral"].attrs.update(
         {
-            "flag_values": "0, 1",
+            "flag_values": _BINARY_INT8_FLAG_VALUES,
             "flag_meanings": "traceable_calibration neutral_legacy_assumption",
             "description": (
                 "Whether this channel used the explicit level1.missing_channel_calibration neutral legacy policy "
@@ -215,7 +224,7 @@ def finalize_correction_dataset(
     )
     final_ds["pc_saturation_characterized"].attrs.update(
         {
-            "flag_values": "0, 1",
+            "flag_values": _BINARY_INT8_FLAG_VALUES,
             "flag_meanings": "not_characterized characterized",
             "description": "Whether a traceable physical photon-counting saturation rate is available for this channel calibration.",
         }

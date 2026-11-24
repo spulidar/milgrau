@@ -710,14 +710,23 @@ def process_session_group(
                 config=primary_config,
                 logger=bind_log_context(logger, stage="write"),
             )
+            from milgrau.scientific import (
+                LEVEL0_METHOD_VERSION,
+                LEVEL0_PRODUCT_SCHEMA_VERSION,
+            )
+
             provenance_attrs = write_netcdf_provenance(
                 staging_path,
                 primary_config,
-                extra_attrs=stage_provenance_attrs(
-                    "level0",
-                    primary_config,
-                    input_paths=raw_stage_inputs,
-                ),
+                extra_attrs={
+                    "level0_product_schema_version": LEVEL0_PRODUCT_SCHEMA_VERSION,
+                    "level0_method_version": LEVEL0_METHOD_VERSION,
+                    **stage_provenance_attrs(
+                        "level0",
+                        primary_config,
+                        input_paths=raw_stage_inputs,
+                    ),
+                },
             )
             os.replace(staging_path, netcdf_path)
             staging_path = None

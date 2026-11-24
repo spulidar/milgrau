@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+from importlib.metadata import PackageNotFoundError, version as distribution_version
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from typing import Any, Iterable, Mapping
 
 import netCDF4 as nc
@@ -246,6 +248,29 @@ def _repository_revision(package_root: Path) -> tuple[str, str] | None:
         return None
     revision = completed.stdout.strip()
     return (revision, "git") if revision else None
+
+
+_RUNTIME_DISTRIBUTIONS: tuple[tuple[str, str], ...] = (
+    ("numpy", "runtime_numpy_version"),
+    ("scipy", "runtime_scipy_version"),
+    ("pandas", "runtime_pandas_version"),
+    ("xarray", "runtime_xarray_version"),
+    ("netCDF4", "runtime_netcdf4_version"),
+    ("numba", "runtime_numba_version"),
+)
+
+
+def runtime_environment_provenance() -> dict[str, str]:
+    """Return scientific Python runtime versions without triggering heavy imports."""
+    attrs: dict[str, str] = {
+        "runtime_python_version": ".".join(str(part) for part in sys.version_info[:3]),
+    }
+    for dist_name, attr_name in _RUNTIME_DISTRIBUTIONS:
+        try:
+            attrs[attr_name] = distribution_version(dist_name)
+        except PackageNotFoundError:
+            attrs[attr_name] = "unavailable"
+    return attrs
 
 
 def source_code_provenance(
@@ -641,6 +666,7 @@ def write_netcdf_provenance(
     attrs.update(thermodynamic_source_provenance(source, config))
     attrs.update(configuration_provenance(config, source_attrs=source))
     attrs.update(source_code_provenance())
+    attrs.update(runtime_environment_provenance())
     if extra_attrs:
         for key, value in extra_attrs.items():
             if not isinstance(key, str) or not key.strip():

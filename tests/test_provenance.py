@@ -139,6 +139,10 @@ def test_p04_load_config_snapshots_yaml_bytes_so_mid_run_disk_edits_cannot_alter
     station_copy = tmp_path / "station.yaml"
     shutil.copy2(repo_root / "config.yaml", config_copy)
     shutil.copy2(repo_root / "station.yaml", station_copy)
+    # Simulate Windows CRLF checkout to guarantee cross-OS snapshot portability.
+    config_copy.write_bytes(
+        config_copy.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8")
+    )
     original_config_text = config_copy.read_text(encoding="utf-8")
     original_station_text = station_copy.read_text(encoding="utf-8")
 
@@ -239,3 +243,31 @@ def test_o08_redact_secrets_and_mapping_scrub_credentials_headers_and_env(monkey
     assert "EXPLICIT_CANARY_99" not in sanitized["error"]
     assert sanitized["nested"][0]["password"] == "<redacted>"
     assert sanitized["nested"][0]["ok"] == "safe"
+
+
+def test_p06_runtime_environment_provenance_recorded_in_netcdf(tmp_path: Path) -> None:
+    from milgrau.provenance import runtime_environment_provenance
+
+    env = runtime_environment_provenance()
+    for key in (
+        "runtime_python_version",
+        "runtime_numpy_version",
+        "runtime_scipy_version",
+        "runtime_pandas_version",
+        "runtime_xarray_version",
+        "runtime_netcdf4_version",
+        "runtime_numba_version",
+    ):
+        assert key in env and env[key] and env[key] != "unavailable"
+
+    cfg = tmp_path / "config.yaml"
+    stn = tmp_path / "station.yaml"
+    cfg.write_text("processing: {}\n", encoding="utf-8")
+    stn.write_text("station: {}\n", encoding="utf-8")
+    output = tmp_path / "runtime_prov.nc"
+    xr.Dataset({"value": (("x",), [1.0])}).to_netcdf(output)
+    write_netcdf_provenance(output, {"_config_file": str(cfg), "_station_config_path": str(stn)})
+    with nc.Dataset(str(output)) as ds:
+        assert ds.getncattr("runtime_python_version") == env["runtime_python_version"]
+        assert ds.getncattr("runtime_numpy_version") == env["runtime_numpy_version"]
+        assert ds.getncattr("runtime_netcdf4_version") == env["runtime_netcdf4_version"]
