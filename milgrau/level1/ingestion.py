@@ -274,6 +274,8 @@ def load_and_prepare_level0(
     nc_path: str | Path,
     logger: logging.Logger,
     config: Mapping[str, Any] | None = None,
+    *,
+    lazy: bool = False,
 ) -> tuple[xr.Dataset, np.ndarray]:
     """Load canonical MILGRAU or SCC raw Level 0 for Level 1 processing.
 
@@ -282,10 +284,16 @@ def load_and_prepare_level0(
     native grid before interpolation. SCC files that provide ``channel_ID`` but
     no canonical ``channel_string`` are mapped through the active station.yaml
     profile before the strict Level 0 contract is evaluated.
+
+    When ``lazy=True``, large signal arrays remain backed by the open NetCDF
+    handle so callers can read one channel at a time and must close the
+    returned dataset when finished.
     """
+    ds: xr.Dataset | None = None
     try:
-        ds = xr.open_dataset(nc_path)
-        ds.load()
+        ds = xr.open_dataset(nc_path, cache=False) if lazy else xr.open_dataset(nc_path)
+        if not lazy:
+            ds.load()
         time_dt = _decode_level0_time_axis(ds)
         ds = _canonicalize_channel_identity(ds, config, time_dt)
         validate_level0_contract(ds)
@@ -310,5 +318,7 @@ def load_and_prepare_level0(
         )
         return ds, z_arr
     except Exception as exc:
+        if ds is not None:
+            ds.close()
         logger.error("failed | %s | %s", Path(nc_path).name, exc)
         raise

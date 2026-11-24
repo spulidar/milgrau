@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import gc
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any, Final, Mapping
 
+import netCDF4 as nc
 import numpy as np
 import pandas as pd
 import xarray as xr
 
-from milgrau.incremental import output_is_current
-from milgrau.io.contracts import netcdf_satisfies_contract, validate_level1_contract
+from milgrau.incremental import output_is_current, stage_provenance_attrs
+from milgrau.io.contracts import validate_level1_contract
 from milgrau.io.filesystem import ensure_directories
 from milgrau.io.logging_utils import bind_log_context
 from milgrau.io.paths import (
@@ -34,14 +37,25 @@ from milgrau.level1.config import (
     validate_level1_config,
 )
 from milgrau.level1.corrections import apply_instrumental_corrections
-from milgrau.level1.diagnostics import finalize_correction_dataset
+from milgrau.level1.diagnostics import LEVEL1_SIGNAL_VARIABLE_ATTRS, finalize_correction_dataset
 from milgrau.level1.figures import generate_level1_figures
 from milgrau.level1.ingestion import load_and_prepare_level0
-from milgrau.level1.pbl import estimate_pbl_timeseries
+from milgrau.level1.pbl import build_pbl_height_dataarray
 from milgrau.level1.thermodynamics import integrate_thermodynamics
-from milgrau.provenance import write_netcdf_provenance
+from milgrau.provenance import file_sha256, write_netcdf_provenance
 
 SPEED_OF_LIGHT_M_S: Final[float] = 299_792_458.0
+_STREAMING_TIME_CHUNK: Final[int] = 128
+_STREAMING_ALTITUDE_CHUNK: Final[int] = 4000
+_STREAMING_SIGNAL_SPECS: Final[tuple[tuple[str, str, Any], ...]] = (
+    ("signal_pre_background", "f4", np.float32(np.nan)),
+    ("signal_pre_background_error", "f4", np.float32(np.nan)),
+    ("corrected_signal", "f4", np.float32(np.nan)),
+    ("corrected_signal_error", "f4", np.float32(np.nan)),
+    ("range_corrected_signal", "f4", np.float32(np.nan)),
+    ("range_corrected_signal_error", "f4", np.float32(np.nan)),
+    ("pc_saturation_mask", "i1", None),
+)
 
 
 def _bin_time_us(z_arr: np.ndarray) -> float:
@@ -89,7 +103,7 @@ def _dark_current_profile(
 ) -> tuple[xr.DataArray | None, xr.DataArray | None, bool]:
     if not level0_dark_current_available(ds, channel_index):
         return None, None, False
-    dc_data = ds["Background_Profile"].isel(channel=channel_index)
+    dc_data = ds["Background_Profile"].isel(channel=channel_index).load()
     if dc_data.sizes.get("time_bck", 0) <= 0:
         return None, None, False
     dc_mean = dc_data.mean(dim="time_bck", skipna=True)
@@ -189,7 +203,13 @@ def _correct_single_channel(
 ) -> tuple[xr.Dataset, dict[str, Any], bool]:
     calibration = resolve_channel_calibration(config, ds, channel_name)
     z_da = xr.DataArray(source_z_arr, dims=["range"], coords={"range": source_z_arr}, attrs={"units": "m"})
-    sig = ds["Raw_Lidar_Data"].isel(channel=channel_index).rename({"altitude": "range"}).assign_coords(range=source_z_arr)
+    sig = (
+        ds["Raw_Lidar_Data"]
+        .isel(channel=channel_index)
+        .load()
+        .rename({"altitude": "range"})
+        .assign_coords(range=source_z_arr)
+    )
     bg_mask = _background_mask(channel_name, z_da, level1_config)
     is_photon = calibration.detector_mode == "photon_counting"
     dc_prof, dc_err, dark_current_used = _dark_current_profile(ds, channel_index, source_z_arr)
@@ -359,6 +379,14 @@ def _l1_mode_matches_requested(path: Path, config: Mapping[str, Any]) -> bool:
         return False
 
 
+def _dataset_satisfies_level1_contract(ds: xr.Dataset) -> bool:
+    try:
+        validate_level1_contract(ds)
+        return True
+    except Exception:
+        return False
+
+
 def _files_requiring_level1(
     files: list[Path],
     config: Mapping[str, Any],
@@ -377,7 +405,9 @@ def _files_requiring_level1(
                     output_path,
                     [file_path],
                     config=config,
-                    integrity_check=lambda path: netcdf_satisfies_contract(path, validate_level1_contract),
+                    stage="level1",
+                    source_sha256_attr="source_level0_sha256",
+                    open_dataset_check=_dataset_satisfies_level1_contract,
                 )
         if is_current:
             file_logger = bind_log_context(logger, session_id=session_id)
@@ -415,6 +445,231 @@ def _files_requiring_level1(
             continue
         files_to_process.append(file_path)
     return files_to_process, skipped_results
+
+
+def _log_correction_summary(
+    logger: logging.Logger,
+    *,
+    succeeded_count: int,
+    total_count: int,
+    neutral_channels: list[str],
+    clipped_channels: list[str],
+    uncharacterized_pc: list[str],
+    failed_channels: list[str],
+) -> None:
+    corrections_logger = bind_log_context(logger, stage="corrections")
+    corrections_logger.info("%d/%d channels", succeeded_count, total_count)
+    if neutral_channels:
+        bind_log_context(logger, stage="calibration").warning("neutral assumed: %s", ", ".join(neutral_channels))
+    if clipped_channels:
+        bind_log_context(logger, stage="deadtime").warning("clipped: %s", ", ".join(clipped_channels))
+    if uncharacterized_pc:
+        bind_log_context(logger, stage="saturation").warning("uncharacterized PC: %s", ", ".join(uncharacterized_pc))
+    if failed_channels:
+        corrections_logger.warning("failed: %s", ", ".join(failed_channels))
+
+
+def _stream_physical_corrections_to_netcdf(
+    ds: xr.Dataset,
+    z_arr: np.ndarray,
+    config: Mapping[str, Any],
+    logger: logging.Logger,
+    target_path: Path,
+) -> tuple[xr.Dataset, xr.DataArray | None, bool, bool]:
+    """Correct channels one at a time, streaming 3D arrays directly to NetCDF4.
+
+    This avoids holding all corrected channels in RAM simultaneously or
+    duplicating them during ``xr.concat``, keeping peak memory bounded to a
+    single channel even for high-cadence sessions with thousands of profiles.
+    """
+    level1_config = resolve_level1_config(config)
+    pbl_config = level1_config.pbl
+    pbl_logger = bind_log_context(logger, stage="pbl")
+
+    n_time = int(ds.sizes.get("time", 0))
+    n_alt = int(z_arr.size)
+    use_chunks = n_time > 0 and n_alt > 0
+    chunksizes = (
+        1,
+        min(n_time, _STREAMING_TIME_CHUNK),
+        min(n_alt, _STREAMING_ALTITUDE_CHUNK),
+    )
+
+    succeeded_channels: list[str] = []
+    status_records: list[tuple[str, int, int]] = []
+    diagnostic_records: list[dict[str, Any]] = []
+    failed_channels: list[str] = []
+    uncharacterized_pc: list[str] = []
+    neutral_channels: list[str] = []
+    clipped_channels: list[str] = []
+
+    pbl_da: xr.DataArray | None = None
+    pbl_ref_seen = False
+    pbl_ref_failed = False
+
+    with nc.Dataset(str(target_path), "w", format="NETCDF4") as nc_out:
+        nc_out.createDimension("channel", None)
+        nc_out.createDimension("time", n_time)
+        nc_out.createDimension("altitude", n_alt)
+
+        signal_vars: dict[str, nc.Variable] = {}
+        for var_name, dtype, fill_value in _STREAMING_SIGNAL_SPECS:
+            create_kwargs: dict[str, Any] = {
+                "zlib": True,
+                "complevel": 4,
+                "shuffle": True,
+            }
+            if use_chunks:
+                create_kwargs["chunksizes"] = chunksizes
+            if fill_value is not None:
+                create_kwargs["fill_value"] = fill_value
+            variable = nc_out.createVariable(
+                var_name,
+                dtype,
+                ("channel", "time", "altitude"),
+                **create_kwargs,
+            )
+            variable.setncatts(LEVEL1_SIGNAL_VARIABLE_ATTRS[var_name])
+            signal_vars[var_name] = variable
+
+        for ch_idx, ch_name in enumerate(ds.channel.values.astype(str)):
+            if ch_name == pbl_config.reference_channel:
+                pbl_ref_seen = True
+            channel_logger = bind_log_context(logger, stage=ch_name)
+            channel_dataset: xr.Dataset | None = None
+            try:
+                source_z_arr = _native_channel_grid(ds, ch_idx)
+                bin_time_us = _bin_time_us(source_z_arr)
+                shots = _channel_laser_shots(ds, ch_idx)
+                if not np.allclose(source_z_arr, z_arr, rtol=0.0, atol=1e-9):
+                    channel_logger.debug(
+                        "native dz=%.6f m -> common dz=%.6f m",
+                        source_z_arr[1] - source_z_arr[0],
+                        z_arr[1] - z_arr[0],
+                    )
+                channel_dataset, diagnostic_record, dark_current_used = _correct_single_channel(
+                    ds=ds,
+                    source_z_arr=source_z_arr,
+                    target_z_arr=z_arr,
+                    channel_index=ch_idx,
+                    channel_name=ch_name,
+                    shots=shots,
+                    bin_time_us=bin_time_us,
+                    config=config,
+                    level1_config=level1_config,
+                )
+                out_idx = len(succeeded_channels)
+                for var_name, _dtype, _fill_value in _STREAMING_SIGNAL_SPECS:
+                    values = channel_dataset[var_name].transpose("time", "altitude").values
+                    signal_vars[var_name][out_idx, :, :] = values
+
+                if ch_name == pbl_config.reference_channel:
+                    rcs_matrix = channel_dataset["range_corrected_signal"].transpose("time", "altitude").values
+                    pbl_da = build_pbl_height_dataarray(
+                        rcs_matrix,
+                        z_arr,
+                        ds.time,
+                        pbl_config,
+                        pbl_logger,
+                    )
+
+                succeeded_channels.append(ch_name)
+                status_records.append((ch_name, 1, int(dark_current_used)))
+                diagnostic_records.append(diagnostic_record)
+                clip_fraction = float(diagnostic_record["deadtime_clipping_fraction"].max(skipna=True).values)
+                if clip_fraction > 0.0:
+                    clipped_channels.append(f"{ch_name}({100.0 * clip_fraction:.2f}%)")
+                if not bool(diagnostic_record["pc_saturation_characterized"]) and ch_name.upper().endswith(".PC"):
+                    uncharacterized_pc.append(ch_name)
+                if bool(diagnostic_record["calibration_assumed_neutral"]):
+                    neutral_channels.append(ch_name)
+                channel_logger.debug("corrected successfully | dark_current=%s", dark_current_used)
+            except Exception as exc:
+                if ch_name == pbl_config.reference_channel:
+                    pbl_ref_failed = True
+                status_records.append((ch_name, 0, 0))
+                failed_channels.append(ch_name)
+                channel_logger.debug("correction failed: %s", exc, exc_info=True)
+            finally:
+                channel_dataset = None
+                gc.collect()
+
+    if not succeeded_channels:
+        raise RuntimeError("All channels failed during instrumental correction.")
+
+    _log_correction_summary(
+        logger,
+        succeeded_count=len(succeeded_channels),
+        total_count=ds.sizes.get("channel", 0),
+        neutral_channels=neutral_channels,
+        clipped_channels=clipped_channels,
+        uncharacterized_pc=uncharacterized_pc,
+        failed_channels=failed_channels,
+    )
+
+    meta_ds = xr.Dataset(
+        coords={
+            "time": ds.time,
+            "channel": np.asarray(succeeded_channels, dtype=object),
+            "altitude": ("altitude", z_arr),
+        }
+    )
+    meta_ds = finalize_correction_dataset(meta_ds, status_records, diagnostic_records)
+    return meta_ds, pbl_da, pbl_ref_seen, pbl_ref_failed
+
+
+def _copy_netcdf_metadata(meta_path: Path, target_path: Path) -> None:
+    """Copy coordinates, diagnostics, atmosphere and global attrs into target_path."""
+    with nc.Dataset(str(meta_path), "r") as src, nc.Dataset(str(target_path), "a") as dst:
+        src.set_auto_mask(False)
+        dst.set_auto_mask(False)
+        for dim_name, dim in src.dimensions.items():
+            if dim_name not in dst.dimensions:
+                dst.createDimension(dim_name, None if dim.isunlimited() else len(dim))
+
+        for var_name, src_var in src.variables.items():
+            if var_name in dst.variables:
+                continue
+            is_vlen_str = src_var.dtype is str or src_var.dtype == str
+            create_kwargs: dict[str, Any] = {}
+            if not is_vlen_str:
+                filters = src_var.filters() or {}
+                if filters.get("zlib"):
+                    create_kwargs["zlib"] = True
+                    create_kwargs["complevel"] = int(filters.get("complevel", 4))
+                    create_kwargs["shuffle"] = bool(filters.get("shuffle", True))
+                if "_FillValue" in src_var.ncattrs():
+                    create_kwargs["fill_value"] = src_var.getncattr("_FillValue")
+            dst_var = dst.createVariable(
+                var_name,
+                str if is_vlen_str else src_var.dtype,
+                src_var.dimensions,
+                **create_kwargs,
+            )
+            var_attrs = {
+                attr: src_var.getncattr(attr)
+                for attr in src_var.ncattrs()
+                if attr != "_FillValue"
+            }
+            if var_attrs:
+                dst_var.setncatts(var_attrs)
+            if src_var.ndim == 0:
+                dst_var.assignValue(src_var.getValue())
+            else:
+                dst_var[:] = src_var[:]
+
+        global_attrs = {attr: src.getncattr(attr) for attr in src.ncattrs()}
+        if global_attrs:
+            dst.setncatts(global_attrs)
+
+
+def _unlink_quietly(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def apply_all_physical_corrections(
@@ -475,16 +730,15 @@ def apply_all_physical_corrections(
     if not channel_datasets:
         raise RuntimeError("All channels failed during instrumental correction.")
 
-    corrections_logger = bind_log_context(logger, stage="corrections")
-    corrections_logger.info("%d/%d channels", len(channel_datasets), ds.sizes.get("channel", 0))
-    if neutral_channels:
-        bind_log_context(logger, stage="calibration").warning("neutral assumed: %s", ", ".join(neutral_channels))
-    if clipped_channels:
-        bind_log_context(logger, stage="deadtime").warning("clipped: %s", ", ".join(clipped_channels))
-    if uncharacterized_pc:
-        bind_log_context(logger, stage="saturation").warning("uncharacterized PC: %s", ", ".join(uncharacterized_pc))
-    if failed_channels:
-        corrections_logger.warning("failed: %s", ", ".join(failed_channels))
+    _log_correction_summary(
+        logger,
+        succeeded_count=len(channel_datasets),
+        total_count=ds.sizes.get("channel", 0),
+        neutral_channels=neutral_channels,
+        clipped_channels=clipped_channels,
+        uncharacterized_pc=uncharacterized_pc,
+        failed_channels=failed_channels,
+    )
 
     final_ds = xr.concat(channel_datasets, dim="channel")
     return finalize_correction_dataset(final_ds, status_records, diagnostic_records)
@@ -497,46 +751,95 @@ def process_single_file(args: tuple[str | Path, Mapping[str, Any], logging.Logge
     session_id = logging_session_id(nc_file)
     file_logger = bind_log_context(logger, session_id=session_id)
     save_path: Path | None = None
+    staging_path: Path | None = None
+    meta_path: Path | None = None
+    ds_raw: xr.Dataset | None = None
     stage = "level1.initialize"
     try:
         stage = "level1.configuration"
         validate_level1_config(config)
+        level1_config = resolve_level1_config(config)
         stage = "level1.output_path"
         save_path = _level1_target_path(nc_file, config)
+        ensure_directories(save_path.parent)
+        pid = os.getpid()
+        staging_path = save_path.parent / f".{save_path.name}.{pid}.tmp.nc"
+        meta_path = save_path.parent / f".{save_path.name}.{pid}.meta.tmp.nc"
+
         stage = "level1.ingestion"
+        source_level0_sha256 = file_sha256(nc_file)
         ds_raw, z_arr = load_and_prepare_level0(
             nc_file,
             bind_log_context(file_logger, stage="ingestion"),
             config=config,
+            lazy=True,
         )
         source_provenance = dict(ds_raw.attrs)
         bind_log_context(file_logger, stage="start").info("%d channels", ds_raw.sizes.get("channel", 0))
+
         stage = "level1.corrections"
-        final_ds = apply_all_physical_corrections(ds_raw, z_arr, config, file_logger)
+        meta_ds, pbl_da, pbl_ref_seen, pbl_ref_failed = _stream_physical_corrections_to_netcdf(
+            ds_raw,
+            z_arr,
+            config,
+            file_logger,
+            staging_path,
+        )
+        channel_count = int(meta_ds.sizes.get("channel", 0))
+
         stage = "level1.session_context"
-        final_ds = _propagate_level0_time_context(final_ds, ds_raw)
+        meta_ds = _propagate_level0_time_context(meta_ds, ds_raw)
+
         stage = "level1.pbl"
-        final_ds = estimate_pbl_timeseries(final_ds, z_arr, config, bind_log_context(file_logger, stage="pbl"))
+        pbl_logger = bind_log_context(file_logger, stage="pbl")
+        if pbl_da is not None:
+            meta_ds["PBL_Height_km"] = pbl_da
+        elif not pbl_ref_seen:
+            pbl_logger.warning("unavailable | reference channel %s absent", level1_config.pbl.reference_channel)
+        elif pbl_ref_failed:
+            pbl_logger.warning("unavailable | %s correction failed", level1_config.pbl.reference_channel)
+
         stage = "level1.thermodynamics"
-        final_ds = integrate_thermodynamics(final_ds, config, bind_log_context(file_logger, stage="atmosphere"))
-        final_ds.attrs.update(ds_raw.attrs)
-        final_ds.attrs.update(_processing_metadata(nc_file))
-        final_ds.attrs["level1_atmosphere_mode"] = (
+        meta_ds = integrate_thermodynamics(meta_ds, config, bind_log_context(file_logger, stage="atmosphere"))
+        meta_ds.attrs.update(source_provenance)
+        meta_ds.attrs.update(_processing_metadata(nc_file))
+        meta_ds.attrs["level1_atmosphere_mode"] = (
             "radiosonde_only" if config.get("_radiosonde_only_mode", False)
             else "standard"
         )
-        final_ds = _make_level1_netcdf_safe(final_ds)
-        stage = "level1.validation"
-        validate_level1_contract(final_ds)
+        meta_ds = _make_level1_netcdf_safe(meta_ds)
+        provenance_source = {**source_provenance, **dict(meta_ds.attrs)}
+
+        ds_raw.close()
+        ds_raw = None
+
         stage = "level1.write"
-        ensure_directories(save_path.parent)
-        final_ds.to_netcdf(save_path, encoding=_level1_encoding(final_ds))
-        provenance_source = {**source_provenance, **dict(final_ds.attrs)}
+        meta_ds.to_netcdf(meta_path, encoding=_level1_encoding(meta_ds))
+        meta_ds.close()
+        meta_ds = None
+        _copy_netcdf_metadata(meta_path, staging_path)
+        _unlink_quietly(meta_path)
+        meta_path = None
+
+        stage = "level1.validation"
+        with xr.open_dataset(staging_path, cache=False) as staged_ds:
+            validate_level1_contract(staged_ds)
+
+        stage = "level1.write"
         provenance_attrs = write_netcdf_provenance(
-            save_path,
+            staging_path,
             config,
             source_attrs=provenance_source,
+            extra_attrs=stage_provenance_attrs(
+                "level1",
+                config,
+                source_sha256=source_level0_sha256,
+            ),
         )
+        os.replace(staging_path, save_path)
+        staging_path = None
+        gc.collect()
+
         bind_log_context(file_logger, stage="provenance").debug(
             "MILGRAU=%s | config=%s | station=%s | profile=%s | calibration=%s",
             provenance_attrs.get("software_version", "-"),
@@ -565,7 +868,7 @@ def process_single_file(args: tuple[str | Path, Mapping[str, Any], logging.Logge
         metadata = {
             "pipeline": "L1",
             "session_id": session_id,
-            "channel_count": final_ds.sizes.get("channel", 0),
+            "channel_count": channel_count,
             "figure_status": figure_result.status.value,
         }
         if scc_issue is not None:
@@ -589,6 +892,12 @@ def process_single_file(args: tuple[str | Path, Mapping[str, Any], logging.Logge
             duration_seconds=time.perf_counter() - started_at,
             metadata={"pipeline": "L1", "session_id": session_id},
         )
+    finally:
+        if ds_raw is not None:
+            ds_raw.close()
+        _unlink_quietly(meta_path)
+        _unlink_quietly(staging_path)
+        gc.collect()
 
 
 def process_level_1(config: Mapping[str, Any], logger: logging.Logger) -> ExecutionSummary:
@@ -627,4 +936,5 @@ def process_level_1(config: Mapping[str, Any], logger: logging.Logger) -> Execut
             if result.traceback:
                 file_logger.debug("failure traceback\n%s", result.traceback)
         results.append(result)
+        gc.collect()
     return ExecutionSummary.from_results(results)

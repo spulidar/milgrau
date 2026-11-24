@@ -76,7 +76,11 @@ def _robust_background_statistics(
     if not np.isfinite(threshold_sigma) or threshold_sigma <= 0.0:
         raise ValueError("outlier_sigma must be finite and positive.")
 
-    window = signal.where(background_mask)
+    mask_values = np.asarray(background_mask.values, dtype=bool)
+    if mask_values.size == signal.sizes["range"] and np.any(mask_values):
+        window = signal.isel(range=mask_values)
+    else:
+        window = signal.where(background_mask)
     count = window.count(dim="range")
     location = window.median(dim="range", skipna=True)
     absolute_deviation = np.abs(window - location)
@@ -185,12 +189,8 @@ def apply_instrumental_corrections(
         )
     rate_scale = shots_scale * bin_time_us
 
-    sig_dc = sig.copy()
-    err_dc = xr.zeros_like(sig)
-    if dc_prof is not None:
-        sig_dc = sig_dc - dc_prof
-        if dc_err is not None:
-            err_dc = dc_err
+    sig_dc = sig - dc_prof if dc_prof is not None else sig
+    has_dark_err = dc_prof is not None and dc_err is not None
 
     deadtime_clipped_mask = xr.zeros_like(sig_dc, dtype=bool)
     raw_deadtime_clipped_mask = xr.zeros_like(sig, dtype=bool)
@@ -204,7 +204,7 @@ def apply_instrumental_corrections(
     if not is_photon:
         if pc_saturation_max_rate_mhz is not None:
             raise ValueError("pc_saturation_max_rate_mhz is only valid for photon-counting channels.")
-        sig_dt = sig_dc.copy()
+        sig_dt = sig_dc
         analog_noise = _robust_background_statistics(
             sig_dt,
             bg_mask,
@@ -213,8 +213,8 @@ def apply_instrumental_corrections(
         )
         err_bg = analog_noise["scale"]
         err_dt = xr.ones_like(sig_dt) * err_bg
-        if dc_prof is not None and dc_err is not None:
-            err_dt = np.sqrt(err_dt**2 + err_dc**2)
+        if has_dark_err:
+            err_dt = np.sqrt(err_dt**2 + dc_err**2)
     else:
         observed_rate_mhz = sig / rate_scale
         pc_observed_rate_mhz_max = _max_over_range(observed_rate_mhz)
@@ -226,9 +226,9 @@ def apply_instrumental_corrections(
         # sigma^2 = N / rate_scale^2 + sigma_D^2 / rate_scale^2.
         raw_counts = xr.where(sig > 0.0, sig, 0.0)
         err_poisson_mhz = np.sqrt(raw_counts) / rate_scale
-        err_dark_mhz = err_dc / rate_scale
         err_raw = err_poisson_mhz
-        if dc_prof is not None and dc_err is not None:
+        if has_dark_err:
+            err_dark_mhz = dc_err / rate_scale
             err_raw = np.sqrt(err_poisson_mhz**2 + err_dark_mhz**2)
 
         if pc_saturation_max_rate_mhz is not None:

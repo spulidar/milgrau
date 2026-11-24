@@ -173,6 +173,7 @@ def generate_level1_figures(
                         [path],
                         config=config,
                         extra_dependencies=dependencies,
+                        stage="level1_figures",
                     ):
                         skipped += 1
                         continue
@@ -211,6 +212,7 @@ def generate_level1_figures(
                 [path],
                 config=config,
                 extra_dependencies=dependencies,
+                stage="level1_figures",
             ):
                 skipped += 1
             else:
@@ -235,6 +237,7 @@ def generate_level1_figures(
                 [path],
                 config=config,
                 extra_dependencies=dependencies,
+                stage="level1_figures",
             ):
                 skipped += 1
             else:
@@ -263,6 +266,7 @@ def generate_level1_figures(
                 [path],
                 config=config,
                 extra_dependencies=dependencies,
+                stage="level1_figures",
             ):
                 skipped += 1
             else:

@@ -8,7 +8,7 @@ from typing import Any, Mapping
 import numpy as np
 import xarray as xr
 
-from milgrau.level1.config import resolve_level1_config
+from milgrau.level1.config import PblConfig, resolve_level1_config
 
 
 def calculate_pbl_height_gradient(
@@ -74,6 +74,58 @@ def calculate_pbl_height_gradient(
     return float(search_alt[min_grad_idx] / 1000.0)
 
 
+def build_pbl_height_dataarray(
+    rcs_matrix: np.ndarray,
+    z_arr: np.ndarray,
+    time_coord: xr.DataArray,
+    pbl: PblConfig,
+    logger: logging.Logger,
+) -> xr.DataArray:
+    """Compute the Level 1 PBL_Height_km DataArray from one 2D (time, altitude) RCS matrix."""
+    logger.debug(
+        "reference=%s | search=%.2f-%.2f km | smooth=%d bins",
+        pbl.reference_channel,
+        pbl.min_search_altitude_m / 1000.0,
+        pbl.max_search_altitude_m / 1000.0,
+        pbl.smooth_bins,
+    )
+    pbl_h = np.asarray(
+        [
+            calculate_pbl_height_gradient(
+                rcs_matrix[t, :],
+                z_arr,
+                min_search_m=pbl.min_search_altitude_m,
+                max_search_m=pbl.max_search_altitude_m,
+                smooth_bins=pbl.smooth_bins,
+            )
+            for t in range(rcs_matrix.shape[0])
+        ],
+        dtype=np.float64,
+    )
+    result = xr.DataArray(
+        pbl_h,
+        dims=["time"],
+        coords={"time": time_coord},
+    ).astype(np.float32)
+    result.attrs = {
+        "units": "km",
+        "method": "Gradient method on smoothed RCS",
+        "reference_channel": pbl.reference_channel,
+        "min_search_m": pbl.min_search_altitude_m,
+        "max_search_m": pbl.max_search_altitude_m,
+        "smooth_bins": pbl.smooth_bins,
+    }
+
+    finite = np.isfinite(pbl_h)
+    valid_count = int(np.count_nonzero(finite))
+    total_count = int(pbl_h.size)
+    if valid_count:
+        logger.info("%.2f km mean | %d/%d valid", float(np.nanmean(pbl_h)), valid_count, total_count)
+    else:
+        logger.warning("unavailable | 0/%d valid", total_count)
+    return result
+
+
 def estimate_pbl_timeseries(
     final_ds: xr.Dataset,
     z_arr: np.ndarray,
@@ -98,45 +150,11 @@ def estimate_pbl_timeseries(
             return final_ds
 
     rcs_matrix = final_ds["range_corrected_signal"].sel(channel=pbl.reference_channel).values
-    logger.debug(
-        "reference=%s | search=%.2f-%.2f km | smooth=%d bins",
-        pbl.reference_channel,
-        pbl.min_search_altitude_m / 1000.0,
-        pbl.max_search_altitude_m / 1000.0,
-        pbl.smooth_bins,
+    final_ds["PBL_Height_km"] = build_pbl_height_dataarray(
+        rcs_matrix,
+        z_arr,
+        final_ds.time,
+        pbl,
+        logger,
     )
-    pbl_h = np.asarray(
-        [
-            calculate_pbl_height_gradient(
-                rcs_matrix[t, :],
-                z_arr,
-                min_search_m=pbl.min_search_altitude_m,
-                max_search_m=pbl.max_search_altitude_m,
-                smooth_bins=pbl.smooth_bins,
-            )
-            for t in range(rcs_matrix.shape[0])
-        ],
-        dtype=np.float64,
-    )
-    final_ds["PBL_Height_km"] = xr.DataArray(
-        pbl_h,
-        dims=["time"],
-        coords={"time": final_ds.time},
-    ).astype(np.float32)
-    final_ds["PBL_Height_km"].attrs = {
-        "units": "km",
-        "method": "Gradient method on smoothed RCS",
-        "reference_channel": pbl.reference_channel,
-        "min_search_m": pbl.min_search_altitude_m,
-        "max_search_m": pbl.max_search_altitude_m,
-        "smooth_bins": pbl.smooth_bins,
-    }
-
-    finite = np.isfinite(pbl_h)
-    valid_count = int(np.count_nonzero(finite))
-    total_count = int(pbl_h.size)
-    if valid_count:
-        logger.info("%.2f km mean | %d/%d valid", float(np.nanmean(pbl_h)), valid_count, total_count)
-    else:
-        logger.warning("unavailable | 0/%d valid", total_count)
     return final_ds

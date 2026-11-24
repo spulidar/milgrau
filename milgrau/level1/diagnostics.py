@@ -6,58 +6,59 @@ import numpy as np
 import xarray as xr
 
 
+LEVEL1_SIGNAL_VARIABLE_ATTRS: dict[str, dict[str, str]] = {
+    "signal_pre_background": {
+        "long_name": "Instrument-corrected lidar signal before atmospheric-background subtraction",
+        "description": (
+            "Signal after dark-current, dead-time and bin-shift corrections, preserved before the robust "
+            "far-range atmospheric-background estimate is subtracted."
+        ),
+        "units": "channel native corrected units",
+    },
+    "signal_pre_background_error": {
+        "long_name": "One-sigma uncertainty before atmospheric-background subtraction",
+        "units": "channel native corrected units",
+    },
+    "corrected_signal": {
+        "long_name": "Instrumentally corrected lidar signal",
+        "description": "Signal after dark-current, dead-time, bin-shift and background corrections before range correction",
+        "units": "channel native corrected units",
+    },
+    "corrected_signal_error": {
+        "long_name": "One-sigma uncertainty of instrumentally corrected lidar signal",
+        "units": "channel native corrected units",
+    },
+    "range_corrected_signal": {
+        "long_name": "Range Corrected Signal",
+        "description": "Instrumentally corrected signal multiplied by range squared",
+        "units": "a.u. m^2",
+    },
+    "range_corrected_signal_error": {
+        "long_name": "One-sigma uncertainty of Range Corrected Signal",
+        "units": "a.u. m^2",
+    },
+    "pc_saturation_mask": {
+        "long_name": "Photon-counting physical saturation mask",
+        "description": (
+            "1 only where the observed photon-counting rate before dark-current subtraction exceeds a characterized "
+            "detector saturation limit after bin-shift alignment; 0 elsewhere. A zero mask is not evidence of "
+            "unsaturated operation when pc_saturation_characterized=0."
+        ),
+        "flag_values": "0, 1",
+        "flag_meanings": "not_flagged physically_saturated",
+    },
+}
+
+
 def finalize_correction_dataset(
     final_ds: xr.Dataset,
     status_records: list[tuple[str, int, int]],
     diagnostic_records: list[dict[str, object]],
 ) -> xr.Dataset:
     """Attach correction status and diagnostics to the concatenated Level 1 dataset."""
-    final_ds["signal_pre_background"].attrs.update(
-        {
-            "long_name": "Instrument-corrected lidar signal before atmospheric-background subtraction",
-            "description": (
-                "Signal after dark-current, dead-time and bin-shift corrections, preserved before the robust "
-                "far-range atmospheric-background estimate is subtracted."
-            ),
-            "units": "channel native corrected units",
-        }
-    )
-    final_ds["signal_pre_background_error"].attrs.update(
-        {
-            "long_name": "One-sigma uncertainty before atmospheric-background subtraction",
-            "units": "channel native corrected units",
-        }
-    )
-    final_ds["corrected_signal"].attrs.update(
-        {
-            "long_name": "Instrumentally corrected lidar signal",
-            "description": "Signal after dark-current, dead-time, bin-shift and background corrections before range correction",
-            "units": "channel native corrected units",
-        }
-    )
-    final_ds["corrected_signal_error"].attrs.update(
-        {"long_name": "One-sigma uncertainty of instrumentally corrected lidar signal", "units": "channel native corrected units"}
-    )
-    final_ds["range_corrected_signal"].attrs.update(
-        {
-            "long_name": "Range Corrected Signal",
-            "description": "Instrumentally corrected signal multiplied by range squared",
-            "units": "a.u. m^2",
-        }
-    )
-    final_ds["range_corrected_signal_error"].attrs.update({"long_name": "One-sigma uncertainty of Range Corrected Signal", "units": "a.u. m^2"})
-    final_ds["pc_saturation_mask"].attrs.update(
-        {
-            "long_name": "Photon-counting physical saturation mask",
-            "description": (
-                "1 only where the observed photon-counting rate before dark-current subtraction exceeds a characterized "
-                "detector saturation limit after bin-shift alignment; 0 elsewhere. A zero mask is not evidence of "
-                "unsaturated operation when pc_saturation_characterized=0."
-            ),
-            "flag_values": "0, 1",
-            "flag_meanings": "not_flagged physically_saturated",
-        }
-    )
+    for name, attrs in LEVEL1_SIGNAL_VARIABLE_ATTRS.items():
+        if name in final_ds:
+            final_ds[name].attrs.update(attrs)
 
     status_map = {name: (ok, dc) for name, ok, dc in status_records}
     final_channels = final_ds.channel.values.astype(str)
