@@ -21,7 +21,7 @@ from milgrau.io.era5 import (
 from milgrau.io.logging_utils import bind_log_context
 from milgrau.io.paths import resolve_project_path
 from milgrau.io.radiosonde import fetch_wyoming_radiosonde
-from milgrau.level1.common import finite_or_fill
+from milgrau.level1.common import TROPOPAUSE_MISSING_FILL_VALUE, finite_or_fill
 from milgrau.level1.config import (
     AtmosphereConfig,
     resolve_level1_config,
@@ -168,14 +168,24 @@ def _compact_error(exc: BaseException) -> str:
     return lines[0] if lines else type(exc).__name__
 
 
-def _source_tropopause(profile: pd.DataFrame | None) -> tuple[float, float]:
+def _source_tropopause(
+    profile: pd.DataFrame | None,
+    logger: logging.Logger | None = None,
+) -> tuple[float, float]:
+    """Compute CPT/LRT tropopause heights, propagating internal programming errors."""
     if profile is None or profile.empty:
-        return -999.0, -999.0
+        return TROPOPAUSE_MISSING_FILL_VALUE, TROPOPAUSE_MISSING_FILL_VALUE
     try:
-        cpt, lrt = calculate_tropopause_heights(_clean_profile(profile))
-        return finite_or_fill(cpt), finite_or_fill(lrt)
-    except Exception:
-        return -999.0, -999.0
+        cleaned = _clean_profile(profile)
+        cpt, lrt = calculate_tropopause_heights(cleaned)
+    except (KeyError, ValueError, TypeError) as exc:
+        if logger is not None:
+            logger.debug("tropopause unavailable for source profile | %s", _compact_error(exc))
+        return TROPOPAUSE_MISSING_FILL_VALUE, TROPOPAUSE_MISSING_FILL_VALUE
+    return (
+        finite_or_fill(cpt, TROPOPAUSE_MISSING_FILL_VALUE),
+        finite_or_fill(lrt, TROPOPAUSE_MISSING_FILL_VALUE),
+    )
 
 
 def _write_time_resolved_atmosphere(
@@ -238,13 +248,52 @@ def _write_time_resolved_atmosphere(
         ("atmosphere_time",),
         np.asarray(source_max_altitude_m, dtype=np.float64),
     )
-    final_ds["Tropopause_CPT_km"] = (
-        ("atmosphere_time",),
-        np.asarray(tropopause_cpt_km, dtype=np.float64),
+    cpt_array = np.asarray(tropopause_cpt_km, dtype=np.float64)
+    lrt_array = np.asarray(tropopause_lrt_km, dtype=np.float64)
+    cpt_valid = (np.isfinite(cpt_array) & (cpt_array > 0.0)).astype(np.int8)
+    lrt_valid = (np.isfinite(lrt_array) & (lrt_array > 0.0)).astype(np.int8)
+    final_ds["Tropopause_CPT_km"] = (("atmosphere_time",), cpt_array)
+    final_ds["Tropopause_LRT_km"] = (("atmosphere_time",), lrt_array)
+    final_ds["Tropopause_CPT_Valid"] = (("atmosphere_time",), cpt_valid)
+    final_ds["Tropopause_LRT_Valid"] = (("atmosphere_time",), lrt_valid)
+
+    final_ds["Tropopause_CPT_km"].attrs.update(
+        {
+            "units": "km",
+            "long_name": "Cold-point tropopause height (ASL)",
+            "missing_value": float(TROPOPAUSE_MISSING_FILL_VALUE),
+            "valid_min": 0.0,
+            "comment": (
+                "Compatibility sentinel -999.0 marks unavailable tropopause; "
+                "use Tropopause_CPT_Valid for explicit boolean validity."
+            ),
+        }
     )
-    final_ds["Tropopause_LRT_km"] = (
-        ("atmosphere_time",),
-        np.asarray(tropopause_lrt_km, dtype=np.float64),
+    final_ds["Tropopause_LRT_km"].attrs.update(
+        {
+            "units": "km",
+            "long_name": "WMO lapse-rate tropopause height (ASL)",
+            "missing_value": float(TROPOPAUSE_MISSING_FILL_VALUE),
+            "valid_min": 0.0,
+            "comment": (
+                "Compatibility sentinel -999.0 marks unavailable tropopause; "
+                "use Tropopause_LRT_Valid for explicit boolean validity."
+            ),
+        }
+    )
+    final_ds["Tropopause_CPT_Valid"].attrs.update(
+        {
+            "long_name": "Validity mask for Cold-point tropopause height",
+            "flag_values": np.array([0, 1], dtype=np.int8),
+            "flag_meanings": "unavailable valid",
+        }
+    )
+    final_ds["Tropopause_LRT_Valid"].attrs.update(
+        {
+            "long_name": "Validity mask for WMO lapse-rate tropopause height",
+            "flag_values": np.array([0, 1], dtype=np.int8),
+            "flag_meanings": "unavailable valid",
+        }
     )
 
     final_ds["Atmospheric_Temperature_K"].attrs.update(
@@ -292,8 +341,17 @@ def _write_time_resolved_atmosphere(
             "thermodynamic_station_longitude": float(station_site["longitude"]),
             "thermodynamic_station_altitude_m": float(station_site["station_altitude_m"]),
             # Transitional scalar summaries retained for existing plot overlays.
-            "tropopause_cpt_km": float(np.median(cpt_values)) if cpt_values.size else -999.0,
-            "tropopause_lrt_km": float(np.median(lrt_values)) if lrt_values.size else -999.0,
+            "tropopause_cpt_km": (
+                float(np.median(cpt_values))
+                if cpt_values.size
+                else float(TROPOPAUSE_MISSING_FILL_VALUE)
+            ),
+            "tropopause_lrt_km": (
+                float(np.median(lrt_values))
+                if lrt_values.size
+                else float(TROPOPAUSE_MISSING_FILL_VALUE)
+            ),
+            "tropopause_missing_fill_value": float(TROPOPAUSE_MISSING_FILL_VALUE),
             "tropopause_source_type": "time_resolved",
         }
     )
@@ -482,7 +540,7 @@ def integrate_thermodynamics(
                     logger.warning("ERA5 profile unusable at %s | %s", timestamp, _compact_error(exc))
                     logger.debug("ERA5 hourly profile failure", exc_info=True)
                     continue
-                cpt, lrt = _source_tropopause(profile)
+                cpt, lrt = _source_tropopause(profile, logger)
                 temperature_rows.append(temperature_k)
                 pressure_rows.append(pressure_hpa)
                 source_types.append("era5")
@@ -552,7 +610,7 @@ def integrate_thermodynamics(
                     logger.debug("radiosonde productive profile failure", exc_info=True)
                     continue
 
-                cpt, lrt = _source_tropopause(profile)
+                cpt, lrt = _source_tropopause(profile, logger)
                 temperature_rows.append(temperature_k)
                 pressure_rows.append(pressure_hpa)
                 source_types.append("radiosonde")
@@ -603,8 +661,8 @@ def integrate_thermodynamics(
                 fallback_fractions.append(1.0)
                 source_min_altitude.append(np.nan)
                 source_max_altitude.append(np.nan)
-                cpt_rows.append(-999.0)
-                lrt_rows.append(-999.0)
+                cpt_rows.append(float(TROPOPAUSE_MISSING_FILL_VALUE))
+                lrt_rows.append(float(TROPOPAUSE_MISSING_FILL_VALUE))
                 resolved = True
                 logger.warning("USSA76 fallback | %s", timestamp.strftime("%Y-%m-%d %H:%MZ"))
                 break
@@ -704,7 +762,7 @@ def integrate_thermodynamics(
 
     try:
         station_id, station_name = resolve_radiosonde_station(config)
-    except Exception:
+    except (KeyError, ValueError, TypeError):
         station_id = station_name = ""
     session_midpoint = pd.Timestamp(atmosphere_times[len(atmosphere_times) // 2])
     result = _attach_radiosonde_qa(

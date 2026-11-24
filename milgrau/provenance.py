@@ -608,7 +608,7 @@ def dataset_provenance_is_complete(dataset: Any) -> bool:
             if not str(variable[0]).strip():
                 return False
         return True
-    except Exception:
+    except (OSError, KeyError, AttributeError, TypeError, ValueError, IndexError, RuntimeError):
         return False
 
 
@@ -617,7 +617,7 @@ def netcdf_provenance_is_complete(path: str | Path) -> bool:
     try:
         with nc.Dataset(str(Path(path))) as dataset:
             return dataset_provenance_is_complete(dataset)
-    except Exception:
+    except (OSError, RuntimeError, ValueError):
         return False
 
 

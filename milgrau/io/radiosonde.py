@@ -48,7 +48,7 @@ def _read_metadata(path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         return payload if isinstance(payload, dict) else {}
-    except Exception:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return {}
 
 

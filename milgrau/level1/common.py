@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Final, Mapping
 
 import numpy as np
 import xarray as xr
+
+# Named compatibility sentinel retained for legacy tropopause consumers.
+# Explicit validity masks (Tropopause_CPT_Valid / Tropopause_LRT_Valid)
+# accompany these fields in current Level 1 products.
+TROPOPAUSE_MISSING_FILL_VALUE: Final[float] = -999.0
 
 
 def incremental_enabled(config: Mapping[str, Any]) -> bool:
@@ -21,7 +26,7 @@ def incremental_enabled(config: Mapping[str, Any]) -> bool:
     return value
 
 
-def finite_or_fill(value: Any, fill_value: float = -999.0) -> float:
+def finite_or_fill(value: Any, fill_value: float = TROPOPAUSE_MISSING_FILL_VALUE) -> float:
     """Convert a numeric value to float, replacing invalid values by a fill value."""
     try:
         value = float(value)

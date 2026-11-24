@@ -200,6 +200,38 @@ def build_molecular_model(
     )
 
 
+def _read_channel_flag(
+    ds_l1: xr.Dataset,
+    var_name: str,
+    channel: str,
+) -> bool | None:
+    """Read one 1D ('channel',) Level 1 binary flag without masking schema errors.
+
+    Returns ``None`` when the variable is absent or the channel entry is missing/NaN.
+    Raises ``ValueError`` if the variable exists with incompatible dimensions so
+    malformed contracts are never silently treated as unavailable channels.
+    """
+    if var_name not in ds_l1:
+        return None
+    variable = ds_l1[var_name]
+    if tuple(variable.dims) != ("channel",):
+        raise ValueError(
+            f"Level 1 {var_name} must have dimensions ('channel',); got {tuple(variable.dims)}."
+        )
+    try:
+        selected = variable.sel(channel=channel)
+    except KeyError:
+        return None
+    raw_value = selected.item()
+    try:
+        numeric = float(raw_value)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(numeric):
+        return None
+    return bool(int(numeric) == 1)
+
+
 def _enforce_pc_saturation_characterization(
     ds_l1: xr.Dataset,
     inputs: WavelengthBlockInputs,
@@ -207,20 +239,10 @@ def _enforce_pc_saturation_characterization(
     """Mark uncharacterized PC input unavailable before any provisional guard."""
     if inputs.photon_channel is None:
         return inputs
-    characterized = False
-    if "pc_saturation_characterized" in ds_l1:
-        try:
-            characterized = bool(
-                int(
-                    ds_l1["pc_saturation_characterized"]
-                    .sel(channel=inputs.photon_channel)
-                    .item()
-                )
-                == 1
-            )
-        except Exception:
-            characterized = False
-    if characterized:
+    characterized = _read_channel_flag(
+        ds_l1, "pc_saturation_characterized", inputs.photon_channel,
+    )
+    if characterized is True:
         return inputs
     return replace(inputs, photon_correction_valid=False)
 
@@ -286,27 +308,12 @@ def _apply_provisional_pc_deadtime_guard(
     if channel is None or inputs.photon_block is None:
         return inputs
 
-    if "pc_saturation_characterized" not in ds_l1:
-        return inputs
-    try:
-        characterized = bool(
-            int(ds_l1["pc_saturation_characterized"].sel(channel=channel).item())
-            == 1
-        )
-    except Exception:
-        return inputs
-    if characterized:
+    characterized = _read_channel_flag(ds_l1, "pc_saturation_characterized", channel)
+    if characterized is None or characterized:
         return inputs
 
-    try:
-        correction_valid = bool(
-            "channel_correction_success" in ds_l1
-            and int(ds_l1["channel_correction_success"].sel(channel=channel).item())
-            == 1
-        )
-    except Exception:
-        correction_valid = False
-    if not correction_valid:
+    correction_valid = _read_channel_flag(ds_l1, "channel_correction_success", channel)
+    if correction_valid is not True:
         return inputs
 
     calibration = _channel_calibration_mapping(ds_l1, config, channel)

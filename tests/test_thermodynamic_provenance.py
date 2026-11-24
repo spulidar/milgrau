@@ -210,9 +210,9 @@ def test_p01_integrate_thermodynamics_records_per_hour_source_file_hashes(
     def fake_era5(dt, *_args, **_kwargs):
         if pd.Timestamp(dt).hour == 0:
             df = pd.DataFrame({
-                "height": [700.0, 5000.0, 35000.0],
-                "temperature": [22.0, -5.0, -40.0],
-                "pressure": [930.0, 540.0, 6.0],
+                "height": [700.0, 6000.0, 16000.0, 22000.0, 35000.0],
+                "temperature": [22.0, -5.0, -70.0, -55.0, -40.0],
+                "pressure": [930.0, 480.0, 110.0, 42.0, 6.0],
             })
             df.attrs.update({
                 "cache_file": era5_cache.name,
@@ -226,9 +226,9 @@ def test_p01_integrate_thermodynamics_records_per_hour_source_file_hashes(
     def fake_radio(dt, *_args, **_kwargs):
         if pd.Timestamp(dt).hour == 1:
             df = pd.DataFrame({
-                "height": [700.0, 5000.0, 35000.0],
-                "temperature": [21.0, -6.0, -41.0],
-                "pressure": [928.0, 538.0, 6.1],
+                "height": [700.0, 6000.0, 16000.0, 22000.0, 35000.0],
+                "temperature": [21.0, -6.0, -71.0, -56.0, -41.0],
+                "pressure": [928.0, 478.0, 109.0, 41.0, 6.1],
             })
             df.attrs.update({
                 "csv_file": radio_csv.name,
@@ -267,3 +267,42 @@ def test_p01_integrate_thermodynamics_records_per_hour_source_file_hashes(
     ]
     assert len(str(out.attrs["atmospheric_sources_manifest_sha256"])) == 64
     assert all("/" not in str(v) and "\\" not in str(v) for v in out["Atmospheric_Source_File"].values)
+    assert "Tropopause_CPT_Valid" in out
+    assert "Tropopause_LRT_Valid" in out
+    assert list(out["Tropopause_CPT_Valid"].values) == [1, 1, 0]
+    assert list(out["Tropopause_LRT_Valid"].values) == [1, 1, 0]
+    assert float(out["Tropopause_CPT_km"].attrs["missing_value"]) == -999.0
+
+
+def test_a04_tropopause_propagates_internal_runtime_error_and_handles_missing_data(
+    monkeypatch,
+) -> None:
+    import pandas as pd
+    import pytest
+    from milgrau.level1 import thermodynamics
+    from milgrau.level1.common import TROPOPAUSE_MISSING_FILL_VALUE
+
+    # Missing / malformed data returns the named compatibility sentinel.
+    assert thermodynamics._source_tropopause(None) == (
+        TROPOPAUSE_MISSING_FILL_VALUE,
+        TROPOPAUSE_MISSING_FILL_VALUE,
+    )
+    assert thermodynamics._source_tropopause(pd.DataFrame({"height": [100.0]})) == (
+        TROPOPAUSE_MISSING_FILL_VALUE,
+        TROPOPAUSE_MISSING_FILL_VALUE,
+    )
+
+    # An internal RuntimeError must NOT be silently swallowed into -999.0.
+    def boom(_df):
+        raise RuntimeError("injected internal tropopause bug")
+
+    monkeypatch.setattr(thermodynamics, "calculate_tropopause_heights", boom)
+    valid_df = pd.DataFrame(
+        {
+            "height": [700.0, 15000.0, 25000.0],
+            "temperature": [20.0, -70.0, -50.0],
+            "pressure": [930.0, 120.0, 25.0],
+        }
+    )
+    with pytest.raises(RuntimeError, match="injected internal tropopause bug"):
+        thermodynamics._source_tropopause(valid_df)

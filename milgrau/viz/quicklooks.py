@@ -27,7 +27,7 @@ def extract_datetime_strings(ds: xr.Dataset) -> tuple[str, str]:
         date_title = f"{dt_in.strftime('%d %b %Y - %H:%M')} to {dt_end.strftime('%H:%M')} UTC"
         date_footer = dt_in.strftime("%d %b %Y")
         return date_title, date_footer
-    except Exception:
+    except (AttributeError, KeyError, TypeError, ValueError, IndexError):
         return "Unknown date", "Unknown date"
 
 
@@ -48,7 +48,7 @@ def format_channel_name(raw_name: str) -> str:
     try:
         parts = str(raw_name).split(".")
         return f"{int(parts[0])}nm {parts[1]}"
-    except Exception:
+    except (IndexError, TypeError, ValueError):
         return str(raw_name)
 
 

@@ -49,7 +49,7 @@ def _date_title(ds_l2: xr.Dataset) -> str:
         start = np.datetime_as_string(values.min(), unit="m").replace("T", " ")
         stop = np.datetime_as_string(values.max(), unit="m").replace("T", " ")
         return f"{start} to {stop} UTC"
-    except Exception:
+    except (TypeError, ValueError):
         return "Unknown date"
 
 def _block_x(ds_l2: xr.Dataset) -> tuple[np.ndarray, list[str]]:
@@ -62,7 +62,7 @@ def _block_x(ds_l2: xr.Dataset) -> tuple[np.ndarray, list[str]]:
     for value in values:
         try:
             labels.append(np.datetime_as_string(value, unit="m")[11:16])
-        except Exception:
+        except (TypeError, ValueError):
             labels.append(str(len(labels) + 1))
     return x, labels
 
