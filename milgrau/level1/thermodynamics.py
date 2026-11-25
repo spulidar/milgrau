@@ -367,6 +367,7 @@ def _attach_radiosonde_qa(
     station_name: str,
     target_time: pd.Timestamp,
     logger: logging.Logger,
+    missed_wyoming_targets: set[datetime] | None = None,
 ) -> xr.Dataset:
     """Attach one mapped radiosonde reference profile for later offline QA figures."""
     final_ds.attrs.update(
@@ -386,6 +387,7 @@ def _attach_radiosonde_qa(
             logger,
             **policy.radiosonde.as_io_mapping(),
             prefer_wyoming=True,
+            missed_targets=missed_wyoming_targets,
         )
     except Exception as exc:
         logger.warning("radiosonde QA unavailable | %s", _compact_error(exc))
@@ -773,6 +775,7 @@ def integrate_thermodynamics(
         station_name=station_name,
         target_time=session_midpoint,
         logger=bind_log_context(logger, stage="radiosonde_qa"),
+        missed_wyoming_targets=missed_wyoming_targets,
     )
     logger.info(
         "time-resolved atmosphere | %d hourly profiles | sources=%s",

@@ -5,18 +5,111 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
+import time
 from importlib.metadata import PackageNotFoundError, version as package_version
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 import pandas as pd
+import requests
 from siphon.simplewebservice.wyoming import WyomingUpperAir
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from milgrau.io.igra_archive import load_igra2_cached_sounding
 from milgrau.io.paths import resolve_project_path
 from milgrau.provenance import file_sha256
+
+_TRANSIENT_HTTP_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
+_WYOMING_STATUS_PATTERN = re.compile(r"\bServer Error\s*\(\s*(\d{3})\s*:\s*([^)]+)\)", re.IGNORECASE)
+
+
+def _wyoming_http_status(exc: BaseException) -> int | None:
+    """Extract an HTTP status code from a Siphon/requests exception chain."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        response = getattr(current, "response", None)
+        status = getattr(response, "status_code", None)
+        if isinstance(status, int):
+            return status
+        match = _WYOMING_STATUS_PATTERN.search(str(current))
+        if match:
+            try:
+                return int(match.group(1))
+            except ValueError:
+                pass
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _is_transient_wyoming_error(exc: BaseException) -> bool:
+    """Return True only for retryable server/transport failures (never HTTP 404)."""
+    status = _wyoming_http_status(exc)
+    if status is not None:
+        return status in _TRANSIENT_HTTP_STATUS_CODES
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (requests.exceptions.Timeout, requests.exceptions.ConnectionError)):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _wyoming_error_summary(exc: BaseException) -> str:
+    """Return a concise non-empty diagnostic even when Siphon raises bare ValueError()."""
+    direct = " ".join(str(exc).split()).strip()
+    if direct:
+        return direct
+    cause = exc.__cause__ or exc.__context__
+    if cause is not None:
+        cause_text = str(cause)
+        match = _WYOMING_STATUS_PATTERN.search(cause_text)
+        if match:
+            code = match.group(1).strip()
+            detail = " ".join(match.group(2).split()).strip()
+            return f"HTTP {code}: {detail}"
+        status = _wyoming_http_status(cause)
+        flat_cause = " ".join(cause_text.split()).strip()
+        if status is not None and flat_cause:
+            return f"HTTP {status}: {flat_cause}"
+        if flat_cause:
+            return f"{type(cause).__name__}: {flat_cause}"
+        return type(cause).__name__
+    return type(exc).__name__
+
+
+def _request_wyoming_with_retry(
+    candidate: datetime,
+    station_id: str,
+    logger: logging.Logger,
+    *,
+    max_attempts: int = 3,
+    base_delay_s: float = 2.0,
+) -> pd.DataFrame:
+    """Request one Wyoming sounding, retrying only transient server/network errors."""
+    _require_current_siphon()
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return WyomingUpperAir.request_data(candidate, station_id)
+        except Exception as exc:
+            if attempt >= max_attempts or not _is_transient_wyoming_error(exc):
+                raise
+            delay = base_delay_s * (2 ** (attempt - 1))
+            logger.debug(
+                "Wyoming transient failure at %s (attempt %d/%d) | %s | retrying in %.1f s",
+                candidate.isoformat(),
+                attempt,
+                max_attempts,
+                _wyoming_error_summary(exc),
+                delay,
+            )
+            time.sleep(delay)
+    raise RuntimeError("Wyoming retry loop exhausted unexpectedly.")
 
 
 def _require_current_siphon() -> str:
@@ -288,8 +381,7 @@ def fetch_wyoming_radiosonde(
             if missed_targets is not None and candidate in missed_targets:
                 continue
             try:
-                _require_current_siphon()
-                received = WyomingUpperAir.request_data(candidate, station_id)
+                received = _request_wyoming_with_retry(candidate, station_id, logger)
                 usable = received.drop_duplicates(subset=["height"], keep="first").sort_values("height")
                 if (not {"height", "temperature", "pressure"}.issubset(usable.columns)
                     or len(usable.dropna(subset=["height", "temperature", "pressure"])) < 2):
@@ -297,7 +389,11 @@ def fetch_wyoming_radiosonde(
             except Exception as exc:
                 if missed_targets is not None:
                     missed_targets.add(candidate)
-                logger.warning("Wyoming unavailable at %s | %s", candidate.isoformat(), exc)
+                logger.warning(
+                    "Wyoming unavailable at %s | %s",
+                    candidate.isoformat(),
+                    _wyoming_error_summary(exc),
+                )
                 continue
             root = cache_root / candidate.strftime("%Y") / candidate.strftime("%m")
             root.mkdir(parents=True, exist_ok=True)

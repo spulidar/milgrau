@@ -422,3 +422,84 @@ def test_unattributed_legacy_csv_is_not_mislabeled_as_wyoming(
     assert result.attrs["source"] == "University of Wyoming Upper Air via Siphon"
     assert result.attrs["csv_file"].endswith("_wyoming.csv")
     assert csv.read_bytes() == original
+
+
+def test_wyoming_404_fails_fast_and_logs_real_cause_instead_of_blank_valueerror(
+    tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    import requests
+
+    cache = tmp_path / "radiosonde"
+    _write_archive(cache)
+    calls = []
+
+    class NotFoundWyoming:
+        @staticmethod
+        def request_data(target, station):
+            calls.append((target, station))
+            http_err = requests.HTTPError(
+                "Error accessing https://weather.arcc.uwyo.edu/wsgi/sounding\n"
+                "Server Error ( 404: Unable to retrieve the data for 83779 at 2020-01-07 12:00:00.\n)"
+            )
+            raise ValueError() from http_err
+
+    monkeypatch.setattr(radiosonde, "_require_current_siphon", lambda: "0.11.0")
+    monkeypatch.setattr(radiosonde, "WyomingUpperAir", NotFoundWyoming)
+    monkeypatch.setattr(radiosonde.time, "sleep", lambda _s: (_ for _ in ()).throw(AssertionError("no retry on 404")))
+
+    missed: set = set()
+    with caplog.at_level(logging.WARNING, logger="test.wyoming.404"):
+        profile = radiosonde.fetch_wyoming_radiosonde(
+            _date(7, 13), "83779", logging.getLogger("test.wyoming.404"),
+            cache_dir=cache, synoptic_hours_utc=[0, 12], selection="nearest",
+            max_time_delta_hours=6.0, prefer_wyoming=True, missed_targets=missed,
+        )
+
+    assert profile is not None
+    assert profile.attrs["historical_archive"] == "BRM00083779-data.txt"
+    assert calls == [(_date(7, 12), "83779")]
+    assert _date(7, 12) in missed
+    assert any("HTTP 404: Unable to retrieve the data" in rec.getMessage() for rec in caplog.records)
+
+
+def test_wyoming_503_retries_transient_failure_and_succeeds(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    import requests
+
+    cache = tmp_path / "radiosonde"
+    _write_archive(cache)
+    attempts = []
+    sleeps = []
+
+    class FlakyWyoming:
+        @staticmethod
+        def request_data(target, station):
+            attempts.append((target, station))
+            if len(attempts) == 1:
+                http_err = requests.HTTPError(
+                    "Error accessing https://weather.arcc.uwyo.edu/wsgi/sounding\n"
+                    "Server Error ( 503: Service temporarily busy\n)"
+                )
+                raise ValueError() from http_err
+            return pd.DataFrame({
+                "height": [760.0, 3000.0],
+                "temperature": [23.0, 9.0],
+                "pressure": [930.0, 700.0],
+            })
+
+    monkeypatch.setattr(radiosonde, "_require_current_siphon", lambda: "0.11.0")
+    monkeypatch.setattr(radiosonde, "WyomingUpperAir", FlakyWyoming)
+    monkeypatch.setattr(radiosonde.time, "sleep", lambda s: sleeps.append(s))
+
+    profile = radiosonde.fetch_wyoming_radiosonde(
+        _date(7, 13), "83779", logging.getLogger("test.wyoming.503"),
+        cache_dir=cache, synoptic_hours_utc=[0, 12], selection="nearest",
+        max_time_delta_hours=6.0, prefer_wyoming=True,
+    )
+
+    assert profile is not None
+    assert len(attempts) == 2
+    assert sleeps == [2.0]
+    assert profile.attrs["source"] == "University of Wyoming Upper Air via Siphon"
+    assert "historical_archive" not in profile.attrs
