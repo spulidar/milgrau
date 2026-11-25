@@ -17,7 +17,7 @@ import netCDF4 as nc
 import numpy as np
 import pandas as pd
 
-from milgrau.level0.netcdf import scc_measurement_id
+from milgrau.level0.scc_naming import scc_lr_file_name, scc_measurement_id
 
 
 def climatology_ancillary_enabled(config: Mapping[str, Any]) -> bool:
@@ -99,19 +99,6 @@ def _lr_products(
             values.append(lr)
             errors.append(lr_std)
     return product_ids, values, errors
-
-
-def scc_lr_file_name(measurement_id: str) -> str:
-    """SCC deployment requires lr_YYYYMMDDcccNN.nc (NN is two digits).
-
-    Use the UTC start-hour as stable two-digit suffix. A second measurement
-    beginning in the same UTC hour and station/day must be rejected before
-    staging rather than silently reusing its LR name.
-    """
-    from milgrau.level0.scc_staging import scc_raw_filename
-
-    scc_raw_filename(measurement_id)  # validate exact ID grammar
-    return f"lr_{measurement_id[:11]}{measurement_id[11:13]}.nc"
 
 
 def write_scc_lidar_ratio_ancillary(

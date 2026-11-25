@@ -10,7 +10,7 @@ from copy import deepcopy
 from numbers import Integral
 from typing import Any, Mapping, Sequence
 
-from milgrau.config.station import (
+from milgrau.config.primitives import (
     _channel_wavelength_nm,
     _mapping,
     _positive_int,

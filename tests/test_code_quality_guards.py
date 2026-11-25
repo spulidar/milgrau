@@ -232,3 +232,34 @@ def test_a03_no_inverted_layer_imports_between_explorer_cli_and_io_level2() -> N
                     if alias.name.startswith("milgrau.level2"):
                         offenders.append(f"{path.relative_to(PACKAGE_ROOT.parent)}:{node.lineno} -> {alias.name}")
     assert not offenders, "Inverted architectural layer imports detected: " + ", ".join(offenders)
+
+
+def test_a02_package_has_no_static_cyclic_import_pairs() -> None:
+    """Productive milgrau modules must not contain static 2-module import cycles."""
+    mods: dict[str, Path] = {}
+    for path in sorted(PACKAGE_ROOT.rglob("*.py")):
+        rel = path.relative_to(PACKAGE_ROOT.parent).with_suffix("")
+        mod = ".".join(rel.parts)
+        if mod.endswith(".__init__"):
+            mod = mod[:-9]
+        mods[mod] = path
+
+    edges: dict[str, set[str]] = {mod: set() for mod in mods}
+    for mod, path in mods.items():
+        for node in ast.walk(_tree(path)):
+            if isinstance(node, ast.ImportFrom) and node.module in mods and node.module != mod:
+                edges[mod].add(node.module)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in mods and alias.name != mod:
+                        edges[mod].add(alias.name)
+
+    cycles = sorted(
+        {
+            tuple(sorted((a, b)))
+            for a, targets in edges.items()
+            for b in targets
+            if a in edges.get(b, set())
+        }
+    )
+    assert not cycles, f"Static cyclic import pairs detected: {cycles}"

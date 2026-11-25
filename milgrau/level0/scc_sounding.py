@@ -18,16 +18,8 @@ import pandas as pd
 
 from milgrau.io.paths import resolve_project_path
 from milgrau.io.radiosonde import select_radiosonde_target_datetime
+from milgrau.level0.scc_naming import scc_sounding_name
 from milgrau.provenance import file_sha256
-
-
-def scc_sounding_name(identity: str) -> str:
-    from milgrau.level0.scc_staging import scc_raw_filename
-
-    scc_raw_filename(identity)  # validate exact station measurement identity
-    # SCC Quick Upload requires rs_YYYYMMDDcccNN.nc (two-digit suffix),
-    # not the full four-digit HHMM suffix of Measurement_ID.
-    return f"rs_{identity[:13]}.nc"
 
 
 def validate_sounding(path: Path, *, identity: str) -> dict[str, Any]:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -88,8 +89,13 @@ def manifest_identity_fields(manifest: Mapping[str, Any]) -> dict[str, Any]:
 
 
 @contextmanager
-def operation_lock(root: Path, identity: str) -> Iterator[None]:
-    """OS-exclusive lock file: no implicit deletion of crash remnants."""
+def operation_lock(root: Path, identity: str, *, run_id: str | None = None) -> Iterator[None]:
+    """OS-exclusive local lock file: no implicit deletion of crash remnants.
+
+    Scope note: O_EXCL locks serialize operators sharing one local state_dir
+    filesystem; separate hosts with independent state directories are not
+    coordinated by this lock and must not run concurrent mutations on the same ID.
+    """
     identity = _id(identity)
     locks = root / "locks"
     locks.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -103,7 +109,8 @@ def operation_lock(root: Path, identity: str) -> Iterator[None]:
         ) from exc
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(f"pid={os.getpid()} started={_utcnow()}\n")
+            run_token = str(run_id).strip() if run_id else "-"
+            stream.write(f"pid={os.getpid()} run_id={run_token} started={_utcnow()}\n")
             stream.flush()
             os.fsync(stream.fileno())
         yield
@@ -114,8 +121,9 @@ def operation_lock(root: Path, identity: str) -> Iterator[None]:
 class SubmissionStore:
     """SQLite WAL journal with one current entry per identity and append-only events."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, run_id: str | None = None) -> None:
         self.root = root.resolve()
+        self.run_id = str(run_id).strip() if run_id and str(run_id).strip() else uuid.uuid4().hex[:12]
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = self.root / "submissions.sqlite"
         self._conn = sqlite3.connect(self.path, timeout=30)
@@ -151,7 +159,8 @@ class SubmissionStore:
                 timestamp_utc TEXT NOT NULL,
                 action TEXT NOT NULL,
                 state TEXT NOT NULL,
-                payload_json TEXT NOT NULL
+                payload_json TEXT NOT NULL,
+                run_id TEXT
             );
             """
         )
@@ -164,6 +173,11 @@ class SubmissionStore:
                 self._conn.execute(
                     f"ALTER TABLE submissions ADD COLUMN {column} TEXT"
                 )
+        existing_event_cols = {
+            str(row[1]) for row in self._conn.execute("PRAGMA table_info(events)")
+        }
+        if "run_id" not in existing_event_cols:
+            self._conn.execute("ALTER TABLE events ADD COLUMN run_id TEXT")
         self._conn.commit()
         # chmod is best-effort on Windows; POSIX storage must remain private.
         if os.name == "posix":
@@ -190,6 +204,12 @@ class SubmissionStore:
         return [dict(x) for x in self._conn.execute(
             "SELECT * FROM events WHERE measurement_id = ? ORDER BY seq",
             (_id(identity),),
+        ).fetchall()]
+
+    def events_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        return [dict(x) for x in self._conn.execute(
+            "SELECT * FROM events WHERE run_id = ? ORDER BY seq",
+            (str(run_id).strip(),),
         ).fetchall()]
 
     def matches_manifest(self, identity: str, manifest: Mapping[str, Any]) -> bool:
@@ -286,13 +306,27 @@ class SubmissionStore:
         return self.get(identity) or {}
 
     def _add_event(
-        self, identity: str, action: str, state: str, payload: Mapping[str, Any],
+        self,
+        identity: str,
+        action: str,
+        state: str,
+        payload: Mapping[str, Any],
+        *,
+        run_id: str | None = None,
     ) -> None:
         sanitized_payload = redact_mapping(dict(payload))
+        effective_run_id = str(run_id).strip() if run_id else self.run_id
         self._conn.execute(
-            """INSERT INTO events(measurement_id, timestamp_utc, action, state, payload_json)
-            VALUES(?, ?, ?, ?, ?)""",
-            (identity, _utcnow(), action, state, json.dumps(sanitized_payload, sort_keys=True)),
+            """INSERT INTO events(measurement_id, timestamp_utc, action, state, payload_json, run_id)
+            VALUES(?, ?, ?, ?, ?, ?)""",
+            (
+                identity,
+                _utcnow(),
+                action,
+                state,
+                json.dumps(sanitized_payload, sort_keys=True),
+                effective_run_id,
+            ),
         )
 
     def transition(
@@ -304,6 +338,7 @@ class SubmissionStore:
         results_path: str | None = None,
         results_manifest_sha256: str | None = None,
         error: str | None = None,
+        run_id: str | None = None,
     ) -> None:
         identity = _id(identity)
         if state not in STATES:
@@ -328,4 +363,4 @@ class SubmissionStore:
                     sanitized_error, identity,
                 ),
             )
-            self._add_event(identity, action, state, detail or {})
+            self._add_event(identity, action, state, detail or {}, run_id=run_id)

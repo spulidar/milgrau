@@ -14,15 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 from urllib.parse import urljoin, urlsplit
 
+from milgrau.scc.errors import SCCAlreadyExists, SCCRemoteError
 from milgrau.scc.packages import validate_upload_package
-
-
-class SCCRemoteError(RuntimeError):
-    """Remote state is unavailable, rejected or ambiguous: do not blindly retry."""
-
-
-class SCCAlreadyExists(SCCRemoteError):
-    """Remote measurement already exists; deletion/replacement is unsupported."""
 
 
 @dataclass(frozen=True)

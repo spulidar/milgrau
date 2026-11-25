@@ -7,7 +7,6 @@ tracked independently of their filesystem location.
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -16,16 +15,12 @@ from pathlib import Path
 from typing import Iterator, Mapping, Any
 
 from milgrau.io.paths import processed_data_root, session_dir
+from milgrau.level0.scc_naming import (
+    _MEASUREMENT_ID,
+    scc_raw_filename,
+    scc_sounding_name,
+)
 from milgrau.provenance import file_sha256
-
-_MEASUREMENT_ID = re.compile(r"^\d{8}[a-z0-9]{3}\d{4}$")
-
-
-def scc_raw_filename(measurement_id: str) -> str:
-    """SCC-defined NetCDF basename, both on disk and as multipart filename."""
-    if not _MEASUREMENT_ID.fullmatch(measurement_id):
-        raise ValueError(f"Unsafe SCC Measurement_ID: {measurement_id!r}.")
-    return f"{measurement_id}.nc"
 
 
 def manifest_raw_name(manifest: Mapping[str, Any]) -> str:
@@ -133,8 +128,6 @@ def write_scc_manifest(
 ) -> dict[str, Any]:
     """Write a local handoff manifest with checksums of the actual upload bytes."""
     if sounding_name is not None:
-        from milgrau.level0.scc_sounding import scc_sounding_name
-
         expected_sounding = scc_sounding_name(measurement_id)
         if sounding_name != expected_sounding:
             raise ValueError(
@@ -201,7 +194,6 @@ def validate_pending_scc_package(path: Path) -> dict[str, Any]:
     if not isinstance(files, dict):
         raise ValueError("SCC package has no files mapping.")
     raw_name = manifest_raw_name(manifest)
-    from milgrau.level0.scc_sounding import scc_sounding_name
 
     for name, entry in files.items():
         if Path(name).name != name or name not in {

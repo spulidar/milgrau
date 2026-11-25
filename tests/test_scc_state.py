@@ -201,3 +201,33 @@ def test_o08_scc_journal_redacts_secrets_in_errors_and_event_payloads(
     ):
         assert canary not in raw_db_text
     assert "<redacted>" in row["last_error"]
+
+
+def test_o10_scc_journal_links_run_id_and_blocks_restart_after_crash_in_deleting_remote_deleted_uploading(
+    tmp_path: Path,
+) -> None:
+    from milgrau.scc.state import BLOCKED_RESTART, operation_lock
+    from milgrau.scc.workflow import reconciliation_guidance
+
+    root = state_root(_config(tmp_path))
+    with operation_lock(root, IDENTITY, run_id="run-alpha-01"):
+        lock_file = root / "locks" / f"{IDENTITY}.lock"
+        assert "run_id=run-alpha-01" in lock_file.read_text(encoding="utf-8")
+
+    # Exercise crash-interrupted states: deleting, remote_deleted, uploading.
+    for idx, crash_state in enumerate(("deleting", "remote_deleted", "uploading"), start=1):
+        sub_root = tmp_path / f"state_{idx}"
+        run_token = f"run-crash-0{idx}"
+        with SubmissionStore(sub_root, run_id=run_token) as store:
+            store.begin(_manifest())
+            store.transition(IDENTITY, crash_state, action=f"interrupted_in_{crash_state}")
+            row = store.get(IDENTITY)
+            assert row is not None and row["state"] == crash_state
+            assert crash_state in BLOCKED_RESTART
+            by_run = store.events_for_run(run_token)
+            assert len(by_run) == 2
+            assert all(ev["run_id"] == run_token for ev in by_run)
+            guidance = reconciliation_guidance(store, IDENTITY, remote=None)
+            assert guidance is not None and crash_state in guidance
+            with pytest.raises(RuntimeError, match="manual remote reconciliation"):
+                store.begin(_manifest())

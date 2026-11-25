@@ -12,7 +12,7 @@ import xarray as xr
 
 from milgrau.config.station import resolve_station_context
 from milgrau.incremental import output_is_current
-from milgrau.io.contracts import netcdf_satisfies_contract, validate_level0_contract
+from milgrau.io.contracts import validate_level0_contract
 from milgrau.io.logging_utils import bind_log_context
 from milgrau.io.paths import level0_output_path, raw_data_root
 from milgrau.io.selection import parse_input_selection, select_available_session_ids
@@ -21,10 +21,12 @@ from milgrau.level0.config import resolve_level0_config, validate_level0_config
 from milgrau.level0.header_cache import source_paths_from_level0
 from milgrau.level0.inventory import build_session_inventory
 from milgrau.level0.netcdf import scc_measurement_id
-from milgrau.level0.processing import process_session_group
+from milgrau.level0.processing import (
+    _primary_output_satisfies_contract,
+    process_session_group,
+)
 from milgrau.level0.quality import filter_laser_shots
 from milgrau.operations import ExecutionResult, ExecutionStatus, ExecutionSummary
-from milgrau.provenance import netcdf_provenance_is_complete
 
 
 def _raw_input_paths(group_df) -> list[Path]:
@@ -82,12 +84,6 @@ def _resolve_expected_scc_contexts(
             resolved["contains_time_gaps"] = bool(len(source_segments) > 1)
             contexts.append((regime, resolved))
     return contexts
-
-
-def _primary_output_satisfies_contract(path: Path) -> bool:
-    return netcdf_satisfies_contract(
-        path, validate_level0_contract
-    ) and netcdf_provenance_is_complete(path)
 
 
 def _scc_output_satisfies_context(

@@ -176,9 +176,12 @@ A private persistent SQLite journal lives in
 `.state/scc/submissions.sqlite`, explicitly **outside** processed session products and
 excluded by Git. It records scientific session, channel configuration,
 product IDs, source segments and periods, hashes of raw/LR NetCDF,
-transitions and timestamps, remote identity, archive location, and
-the last error. An exclusive per-ID lock prevents concurrent local uploads.
-A stale lock after a crash **must be investigated before manual removal**.
+transitions, timestamps, per-execution `run_id`, remote identity, archive location, and
+the last error. An exclusive per-ID `O_EXCL` lock prevents concurrent local uploads
+sharing the same `.state/scc/` directory. **Multi-host limit:** this lock is strictly
+local to one host/shared state directory and is not enforced by the remote SCC server —
+never run concurrent `milgrau-scc` mutations for the same station/ID from two
+independent hosts. A stale lock after a crash **must be investigated before manual removal**.
 
 A safe, optional read-only backup can be requested **before** replacement.
 It authenticates and downloads/verifies the remote raw and available products

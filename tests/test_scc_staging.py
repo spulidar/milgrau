@@ -217,7 +217,7 @@ def test_scc_only_reexport_never_writes_canonical_level0(
     original = level0_output_path(session, config)
     original.parent.mkdir(parents=True, exist_ok=True)
     original.write_bytes(b"untouched scientific L0")
-    monkeypatch.setattr(libids, "_primary_output_satisfies_contract", lambda _: True)
+    monkeypatch.setattr(processing, "_primary_output_satisfies_contract", lambda _: True)
     monkeypatch.setattr(processing, "parse_licel_group", lambda *_: {
         "channels": ["532.AN"], "tensors": {"532.AN": np.ones((1, 8))},
     })
@@ -358,7 +358,7 @@ def test_scc_reexport_cannot_replace_accepted_packet_or_change_scientific_l0(
         )
         before_row = journal.get("20251001spu0000")
         before_events = journal.events("20251001spu0000")
-    monkeypatch.setattr(libids, "_primary_output_satisfies_contract", lambda _: True)
+    monkeypatch.setattr(processing, "_primary_output_satisfies_contract", lambda _: True)
     group = _mock_phase5_session_inputs(monkeypatch)
     monkeypatch.setattr(
         processing, "build_level0_netcdf",

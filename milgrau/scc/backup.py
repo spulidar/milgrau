@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 import netCDF4 as nc
 
 from milgrau.provenance import file_sha256
-from milgrau.scc.client import SCCRemoteError
+from milgrau.scc.errors import SCCRemoteError
 
 MAX_BACKUP_BYTES = 1_500_000_000
 URL_FIELDS = {

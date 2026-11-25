@@ -571,6 +571,15 @@ def _write_rejection_manifest(
     return manifest_path
 
 
+def _primary_output_satisfies_contract(path: Path) -> bool:
+    from milgrau.io.contracts import netcdf_satisfies_contract, validate_level0_contract
+    from milgrau.provenance import netcdf_provenance_is_complete
+
+    return netcdf_satisfies_contract(
+        path, validate_level0_contract
+    ) and netcdf_provenance_is_complete(path)
+
+
 def process_session_group(
     session_id: str,
     group_df: pd.DataFrame,
@@ -588,8 +597,6 @@ def process_session_group(
     staging_path: Path | None = None
     try:
         if scc_only:
-            from milgrau.level0.libids import _primary_output_satisfies_contract
-
             if not isinstance(config.get("_scc_catalog"), Mapping):
                 raise ValueError("SCC-only re-export requires scc.enabled: true.")
             if not _primary_output_satisfies_contract(netcdf_path):

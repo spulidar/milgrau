@@ -18,6 +18,7 @@ import xarray as xr
 from milgrau.io.contracts import validate_level0_contract
 from milgrau.io.licel import parse_licel_group
 from milgrau.level0.config import station_pointing_angle_deg_from_zenith
+from milgrau.level0.scc_naming import scc_lr_file_name, scc_measurement_id
 from milgrau.physics.solar import SOLAR_POSITION_ALGORITHM
 from milgrau.provenance import file_sha256
 
@@ -86,24 +87,6 @@ def _resolved_station(config: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _scc_ready(config: Mapping[str, Any]) -> bool:
     return bool(_resolved_station(config).get("scc_available", False))
-
-
-def scc_measurement_id(start_time_utc: pd.Timestamp, station_code: str) -> str:
-    """Build the SCC 15-character ID (UTC date + 3-character station + UTC HHMM).
-
-    This is an upload identity, distinct from MILGRAU's continuous Session_ID.
-    """
-    code = str(station_code).strip().lower()
-    if len(code) != 3 or not code.isascii() or not code.isalnum():
-        raise ValueError(
-            "SCC Measurement_ID requires a three-character alphanumeric "
-            f"station code; received {station_code!r}."
-        )
-    start = pd.Timestamp(start_time_utc)
-    if pd.isna(start) or start.tzinfo is None:
-        raise ValueError("SCC Measurement_ID requires a timezone-aware measurement start.")
-    start = start.tz_convert("UTC")
-    return f"{start:%Y%m%d}{code}{start:%H%M}"
 
 
 def _hardware_map(config: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -706,8 +689,6 @@ def build_level0_global_attributes(
         if lr_file is not None:
             if not isinstance(lr_file, str) or not lr_file.startswith("lr_"):
                 raise ValueError("Invalid SCC lidar-ratio ancillary filename.")
-            from milgrau.level0.scc_lidar_ratio import scc_lr_file_name
-
             if lr_file != scc_lr_file_name(str(attrs["Measurement_ID"])):
                 raise ValueError(
                     "SCC LR_File_Name must match the assigned two-digit "

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any, Mapping
+import uuid
 
 from milgrau.provenance import redact_secrets
 from milgrau.scc.backup import (
@@ -138,6 +139,7 @@ def _recovery_post(
 def submit(
     config: Mapping[str, Any], package: Path, client: Any,
     *, replace_existing: bool = False, skip_backup: bool = False,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     """Submit with stable SCC ID; all destructive actions explicit and journalled."""
     if skip_backup and not replace_existing:
@@ -145,7 +147,11 @@ def submit(
     manifest = validate_upload_package(package)
     identity = str(manifest["measurement_id"])
     root = state_root(config)
-    with operation_lock(root, identity), SubmissionStore(root) as store:
+    effective_run_id = str(run_id).strip() if run_id else uuid.uuid4().hex[:12]
+    with (
+        operation_lock(root, identity, run_id=effective_run_id),
+        SubmissionStore(root, run_id=effective_run_id) as store,
+    ):
         previous = store.get(identity)
         from milgrau.scc.state import BLOCKED_RESTART
 
@@ -360,7 +366,11 @@ def resume_after_uncertain_delete(
         raise SCCRemoteError("Recovery requires the original pending SCC package.")
 
     root = state_root(config)
-    with operation_lock(root, identity), SubmissionStore(root) as store:
+    effective_run_id = uuid.uuid4().hex[:12]
+    with (
+        operation_lock(root, identity, run_id=effective_run_id),
+        SubmissionStore(root, run_id=effective_run_id) as store,
+    ):
         row = store.get(identity)
         if row is None or row["state"] != "uncertain":
             raise SCCRemoteError(
