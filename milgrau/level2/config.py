@@ -7,11 +7,18 @@ Monte Carlo settings when configuration is missing.
 
 from __future__ import annotations
 
-import math
-from numbers import Integral, Real
 from typing import Any, Mapping
 
 import pandas as pd
+
+from milgrau.config.primitives import (
+    require_boolean,
+    require_child_mapping,
+    require_finite,
+    require_fraction,
+    require_integer,
+    require_value,
+)
 
 
 class Level2ConfigurationError(ValueError):
@@ -19,63 +26,35 @@ class Level2ConfigurationError(ValueError):
 
 
 def _required_mapping(parent: Mapping[str, Any], key: str, path: str) -> Mapping[str, Any]:
-    if key not in parent:
-        raise Level2ConfigurationError(f"Missing required configuration: {path}.{key}")
-    value = parent[key]
-    if not isinstance(value, Mapping):
-        raise Level2ConfigurationError(f"Configuration {path}.{key} must be a mapping.")
-    return value
+    return require_child_mapping(parent, key, path, error_cls=Level2ConfigurationError)
 
 
 def _required_value(parent: Mapping[str, Any], key: str, path: str) -> Any:
-    if key not in parent:
-        raise Level2ConfigurationError(f"Missing required configuration: {path}.{key}")
-    return parent[key]
+    return require_value(parent, key, path, error_cls=Level2ConfigurationError)
 
 
 def _finite_number(value: Any, path: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise Level2ConfigurationError(f"Configuration {path} must be a finite number.")
-    result = float(value)
-    if not math.isfinite(result):
-        raise Level2ConfigurationError(f"Configuration {path} must be finite.")
-    return result
+    return require_finite(value, path, error_cls=Level2ConfigurationError)
 
 
 def _positive_number(value: Any, path: str) -> float:
-    result = _finite_number(value, path)
-    if result <= 0.0:
-        raise Level2ConfigurationError(f"Configuration {path} must be positive.")
-    return result
+    return require_finite(value, path, positive=True, error_cls=Level2ConfigurationError)
 
 
 def _fraction(value: Any, path: str) -> float:
-    result = _finite_number(value, path)
-    if result < 0.0 or result > 1.0:
-        raise Level2ConfigurationError(f"Configuration {path} must be between 0 and 1.")
-    return result
+    return require_fraction(value, path, error_cls=Level2ConfigurationError)
 
 
 def _nonnegative_number(value: Any, path: str) -> float:
-    result = _finite_number(value, path)
-    if result < 0.0:
-        raise Level2ConfigurationError(f"Configuration {path} must be non-negative.")
-    return result
+    return require_finite(value, path, nonnegative=True, error_cls=Level2ConfigurationError)
 
 
 def _integer(value: Any, path: str, *, minimum: int | None = None) -> int:
-    if isinstance(value, bool) or not isinstance(value, Integral):
-        raise Level2ConfigurationError(f"Configuration {path} must be an integer.")
-    result = int(value)
-    if minimum is not None and result < minimum:
-        raise Level2ConfigurationError(f"Configuration {path} must be at least {minimum}.")
-    return result
+    return require_integer(value, path, minimum=minimum, error_cls=Level2ConfigurationError)
 
 
 def _boolean(value: Any, path: str) -> bool:
-    if not isinstance(value, bool):
-        raise Level2ConfigurationError(f"Configuration {path} must be a boolean.")
-    return value
+    return require_boolean(value, path, error_cls=Level2ConfigurationError)
 
 
 def _inversion(config: Mapping[str, Any]) -> Mapping[str, Any]:

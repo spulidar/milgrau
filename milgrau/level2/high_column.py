@@ -168,10 +168,15 @@ def prepare_high_column_profile(
     )
 
 
+# Standalone Python-API default only; productive LEBEAR pipelines always resolve
+# ``inversion.retrieval.path_start_altitude_m`` strictly from ``config.yaml``.
+DEFAULT_PATH_START_ALTITUDE_M: float = 600.0
+
+
 def contiguous_usable_top_index(
     prepared: PreparedHighColumnProfile,
     *,
-    path_start_altitude_m: float = 600.0,
+    path_start_altitude_m: float = DEFAULT_PATH_START_ALTITUDE_M,
 ) -> int | None:
     """Return the last continuously KFS-usable cell above ``path_start_altitude_m``.
 
@@ -216,7 +221,7 @@ def catalogue_high_column_reference_cells(
     max_relative_slope: float,
     max_relative_variance: float,
     min_valid_fraction: float,
-    path_start_altitude_m: float = 600.0,
+    path_start_altitude_m: float = DEFAULT_PATH_START_ALTITUDE_M,
 ) -> HighColumnReferenceCatalogue:
     """Diagnose progressive boundary cells using native-grid Rayleigh windows.
 

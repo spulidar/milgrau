@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from numbers import Integral, Real
 from typing import Any, Mapping
 import warnings
 
-import numpy as np
 import pandas as pd
 import xarray as xr
+
+from milgrau.config.primitives import (
+    require_allowed_keys,
+    require_exact_keys,
+    require_finite,
+    require_integer,
+    require_mapping,
+    require_text,
+)
 
 
 class Level1ConfigurationError(ValueError):
@@ -120,55 +127,35 @@ class ChannelCalibration:
 
 
 def _mapping(value: Any, label: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
-        raise Level1ConfigurationError(f"Configuration {label} must be a mapping.")
-    return value
+    return require_mapping(value, label, error_cls=Level1ConfigurationError)
 
 
 def _exact_keys(section: Mapping[str, Any], required: set[str], label: str) -> None:
-    missing = sorted(required - set(section))
-    unknown = sorted(set(section) - required)
-    if missing or unknown:
-        raise Level1ConfigurationError(
-            f"Configuration {label} must contain exactly {sorted(required)}; missing={missing}, unknown={unknown}."
-        )
+    require_exact_keys(section, required, label, error_cls=Level1ConfigurationError)
 
 
 def _allowed_keys(
     section: Mapping[str, Any], *, required: set[str], allowed: set[str], label: str
 ) -> None:
-    missing = sorted(required - set(section))
-    unknown = sorted(set(section) - allowed)
-    if missing or unknown:
-        raise Level1ConfigurationError(
-            f"Configuration {label} has invalid structure; missing={missing}, unknown={unknown}."
-        )
+    require_allowed_keys(
+        section,
+        required=required,
+        allowed=allowed,
+        label=label,
+        error_cls=Level1ConfigurationError,
+    )
 
 
 def _text(value: Any, label: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise Level1ConfigurationError(f"Configuration {label} must be a non-empty string.")
-    return value.strip()
+    return require_text(value, label, error_cls=Level1ConfigurationError)
 
 
 def _finite(value: Any, label: str, *, positive: bool = False) -> float:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise Level1ConfigurationError(f"Configuration {label} must be a finite number.")
-    number = float(value)
-    if not np.isfinite(number):
-        raise Level1ConfigurationError(f"Configuration {label} must be finite.")
-    if positive and number <= 0.0:
-        raise Level1ConfigurationError(f"Configuration {label} must be positive.")
-    return number
+    return require_finite(value, label, positive=positive, error_cls=Level1ConfigurationError)
 
 
 def _integer(value: Any, label: str, *, minimum: int = 0) -> int:
-    if isinstance(value, bool) or not isinstance(value, Integral):
-        raise Level1ConfigurationError(f"Configuration {label} must be an integer.")
-    converted = int(value)
-    if converted < minimum:
-        raise Level1ConfigurationError(f"Configuration {label} must be at least {minimum}.")
-    return converted
+    return require_integer(value, label, minimum=minimum, error_cls=Level1ConfigurationError)
 
 
 def _resolve_missing_channel_calibration_config(

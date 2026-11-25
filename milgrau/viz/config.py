@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from numbers import Integral, Real
 from typing import Any, Mapping
 
-import math
+from milgrau.config.primitives import (
+    require_boolean,
+    require_child_mapping,
+    require_finite,
+    require_integer,
+    require_text,
+    require_value,
+)
 
 
 class VisualizationConfigurationError(ValueError):
@@ -36,45 +42,37 @@ class VisualizationConfig:
 
 
 def _mapping(parent: Mapping[str, Any], key: str, path: str) -> Mapping[str, Any]:
-    if key not in parent:
-        raise VisualizationConfigurationError(f"Missing required configuration: {path}.{key}")
-    value = parent[key]
-    if not isinstance(value, Mapping):
-        raise VisualizationConfigurationError(f"Configuration {path}.{key} must be a mapping.")
-    return value
+    return require_child_mapping(parent, key, path, error_cls=VisualizationConfigurationError)
 
 
 def _required(parent: Mapping[str, Any], key: str, path: str) -> Any:
-    if key not in parent:
-        raise VisualizationConfigurationError(f"Missing required configuration: {path}.{key}")
-    return parent[key]
+    return require_value(parent, key, path, error_cls=VisualizationConfigurationError)
 
 
 def _text(value: Any, path: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise VisualizationConfigurationError(f"Configuration {path} must be a non-empty string.")
-    return value.strip()
+    return require_text(value, path, error_cls=VisualizationConfigurationError)
 
 
 def _positive_float(value: Any, path: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise VisualizationConfigurationError(f"Configuration {path} must be a positive finite number.")
-    result = float(value)
-    if not math.isfinite(result) or result <= 0.0:
-        raise VisualizationConfigurationError(f"Configuration {path} must be a positive finite number.")
-    return result
+    try:
+        return require_finite(value, path, positive=True, error_cls=VisualizationConfigurationError)
+    except VisualizationConfigurationError as exc:
+        raise VisualizationConfigurationError(
+            f"Configuration {path} must be a positive finite number."
+        ) from exc
 
 
 def _positive_int(value: Any, path: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, Integral) or int(value) <= 0:
-        raise VisualizationConfigurationError(f"Configuration {path} must be a positive integer.")
-    return int(value)
+    try:
+        return require_integer(value, path, minimum=1, error_cls=VisualizationConfigurationError)
+    except VisualizationConfigurationError as exc:
+        raise VisualizationConfigurationError(
+            f"Configuration {path} must be a positive integer."
+        ) from exc
 
 
 def _boolean(value: Any, path: str) -> bool:
-    if not isinstance(value, bool):
-        raise VisualizationConfigurationError(f"Configuration {path} must be a boolean.")
-    return value
+    return require_boolean(value, path, error_cls=VisualizationConfigurationError)
 
 
 def resolve_visualization_config(config: Mapping[str, Any]) -> VisualizationConfig:

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from numbers import Integral, Real
 from typing import Any, Mapping
 
-import numpy as np
+from milgrau.config.primitives import (
+    require_exact_keys,
+    require_finite,
+    require_integer,
+    require_mapping,
+    require_text,
+)
 
 
 class Level0ConfigurationError(ValueError):
@@ -66,47 +71,32 @@ class Level0Config:
 
 
 def _mapping(value: Any, label: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
-        raise Level0ConfigurationError(f"Configuration {label} must be a mapping.")
-    return value
+    return require_mapping(value, label, error_cls=Level0ConfigurationError)
 
 
 def _exact_keys(section: Mapping[str, Any], required: set[str], label: str) -> None:
-    missing = sorted(required - set(section))
-    unknown = sorted(set(section) - required)
-    if missing or unknown:
-        raise Level0ConfigurationError(
-            f"Configuration {label} must contain exactly {sorted(required)}; "
-            f"missing={missing}, unknown={unknown}."
-        )
+    require_exact_keys(section, required, label, error_cls=Level0ConfigurationError)
 
 
 def _finite(value: Any, label: str, *, positive: bool = False, nonnegative: bool = False) -> float:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise Level0ConfigurationError(f"Configuration {label} must be a finite number.")
-    number = float(value)
-    if not np.isfinite(number):
-        raise Level0ConfigurationError(f"Configuration {label} must be finite.")
-    if positive and number <= 0.0:
-        raise Level0ConfigurationError(f"Configuration {label} must be positive.")
-    if nonnegative and number < 0.0:
-        raise Level0ConfigurationError(f"Configuration {label} must be non-negative.")
-    return number
+    return require_finite(
+        value,
+        label,
+        positive=positive,
+        nonnegative=nonnegative,
+        error_cls=Level0ConfigurationError,
+    )
 
 
 def _nonnegative_int(value: Any, label: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, Integral):
-        raise Level0ConfigurationError(f"Configuration {label} must be a non-negative integer.")
-    number = int(value)
-    if number < 0:
-        raise Level0ConfigurationError(f"Configuration {label} must be a non-negative integer.")
-    return number
+    try:
+        return require_integer(value, label, minimum=0, error_cls=Level0ConfigurationError)
+    except Level0ConfigurationError as exc:
+        raise Level0ConfigurationError(f"Configuration {label} must be a non-negative integer.") from exc
 
 
 def _text(value: Any, label: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise Level0ConfigurationError(f"Configuration {label} must be a non-empty string.")
-    return value.strip()
+    return require_text(value, label, error_cls=Level0ConfigurationError)
 
 
 def _string_list(value: Any, label: str, *, allow_empty: bool) -> tuple[str, ...]:

@@ -85,6 +85,133 @@ _REQUIRED_VARIABLES: tuple[str, ...] = (
     "failed_wavelengths",
 )
 
+_REQUIRED_COORDS: tuple[str, ...] = (
+    "block_time",
+    "block_start_utc",
+    "block_end_utc",
+    "segment_id",
+    "solar_regime",
+    "wavelength",
+    "altitude",
+    "residual_fraction",
+    "mc_iteration",
+)
+
+_BINARY_FLAGS: tuple[str, ...] = (
+    "retrieval_input_valid_flag",
+    "retrieval_success_flag",
+    "rayleigh_reference_fallback_used_block",
+    "gluing_attempted_flag",
+    "gluing_success_flag",
+    "single_channel_fallback_flag",
+    "kfs_backward_valid_flag",
+    "kfs_forward_valid_flag",
+)
+
+_DIMENSION_GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("block_time",), ("solar_elevation_deg",)),
+    (
+        ("segments",),
+        ("Segment_Label", "Segment_Regime", "Segment_Start_Time_UTC", "Segment_End_Time_UTC"),
+    ),
+    (
+        ("wavelength", "altitude"),
+        (
+            "effective_vertical_resolution_m",
+            "source_bin_count",
+            "aerosol_backscatter_mean",
+            "aerosol_extinction_mean",
+            "temporal_support_count",
+            "temporal_support_fraction",
+        ),
+    ),
+    (
+        ("block_time", "wavelength", "altitude"),
+        (
+            "molecular_backscatter",
+            "molecular_extinction",
+            "range_corrected_signal_block",
+            "range_corrected_signal_error_block",
+            "aerosol_backscatter_nominal_block",
+            "aerosol_extinction_nominal_block",
+        ),
+    ),
+    (
+        ("block_time", "wavelength", "residual_fraction", "altitude"),
+        (
+            "aerosol_backscatter_mc_mean",
+            "aerosol_backscatter_mc_std",
+            "aerosol_backscatter_mc_q025",
+            "aerosol_backscatter_mc_q975",
+            "aerosol_extinction_mc_mean",
+            "aerosol_extinction_mc_std",
+            "aerosol_extinction_mc_q025",
+            "aerosol_extinction_mc_q975",
+            "mc_valid_fraction",
+        ),
+    ),
+    (
+        ("block_time", "wavelength"),
+        (
+            "rayleigh_reference_altitude_m_block",
+            "rayleigh_reference_search_min_altitude_m_block",
+            "rayleigh_reference_search_max_altitude_m_block",
+            "rayleigh_reference_search_range_index_block",
+            "rayleigh_reference_fallback_used_block",
+            "rayleigh_reference_relative_slope_block",
+            "rayleigh_reference_relative_variance_block",
+            "rayleigh_reference_valid_fraction_block",
+            "rayleigh_reference_diagnostic_cost_block",
+            "rayleigh_reference_snr_median_block",
+            "rayleigh_reference_effective_resolution_m_block",
+            "rayleigh_reference_source_bin_count_block",
+            "contiguous_path_top_altitude_m_block",
+            "selection_success_fraction_block",
+            "kfs_backward_valid_flag",
+            "kfs_forward_valid_flag",
+            "kfs_backward_endpoint_altitude_m",
+            "kfs_forward_endpoint_altitude_m",
+            "retrieval_input_valid_flag",
+            "retrieval_input_invalid_reason",
+            "retrieval_success_flag",
+            "signal_source_flag",
+            "gluing_attempted_flag",
+            "gluing_success_flag",
+            "single_channel_fallback_flag",
+            "gluing_start_altitude_m",
+            "gluing_split_altitude_m",
+            "gluing_stop_altitude_m",
+            "gluing_slope",
+            "gluing_intercept",
+            "gluing_correlation",
+            "gluing_relative_rmse",
+            "gluing_relative_bias",
+            "lidar_ratio_assumed_sr",
+            "lidar_ratio_std_sr",
+        ),
+    ),
+    (
+        ("block_time", "wavelength", "mc_iteration"),
+        (
+            "selected_reference_altitude_m_mc",
+            "selected_reference_search_min_altitude_m_mc",
+            "selected_reference_search_max_altitude_m_mc",
+            "selected_reference_search_range_index_mc",
+        ),
+    ),
+    (
+        ("block_time", "wavelength", "residual_fraction", "mc_iteration"),
+        (
+            "kfs_backward_endpoint_altitude_m_mc",
+            "kfs_forward_endpoint_altitude_m_mc",
+        ),
+    ),
+    (
+        ("wavelength",),
+        ("retrieval_top_altitude_m", "retrieval_success_fraction"),
+    ),
+)
+
 
 def _require_names(ds: xr.Dataset, names: Iterable[str], *, coords: bool = False) -> None:
     source = ds.coords if coords else ds
@@ -122,143 +249,19 @@ def _same_with_nan(left: np.ndarray, right: np.ndarray, *, atol: float = 0.0) ->
     )
 
 
-def validate_level2_contract(ds: xr.Dataset) -> None:
-    """Validate Level 2 dimensions and scientific support semantics."""
+def _validate_dimensions(ds: xr.Dataset) -> None:
+    """Validate schema tag, required names/coords, and variable dimensions."""
     if str(ds.attrs.get("level2_product_schema_version", "")) != LEVEL2_PRODUCT_SCHEMA_VERSION:
-        raise ValueError(
-            f"Level 2 requires schema {LEVEL2_PRODUCT_SCHEMA_VERSION}."
-        )
-
+        raise ValueError(f"Level 2 requires schema {LEVEL2_PRODUCT_SCHEMA_VERSION}.")
     _require_names(ds, _REQUIRED_VARIABLES)
-    _require_names(
-        ds,
-        (
-            "block_time",
-            "block_start_utc",
-            "block_end_utc",
-            "segment_id",
-            "solar_regime",
-            "wavelength",
-            "altitude",
-            "residual_fraction",
-            "mc_iteration",
-        ),
-        coords=True,
-    )
+    _require_names(ds, _REQUIRED_COORDS, coords=True)
+    for expected_dims, names in _DIMENSION_GROUPS:
+        for name in names:
+            _require_dims(ds, name, expected_dims)
 
-    _require_dims(ds, "solar_elevation_deg", ("block_time",))
-    for name in ("Segment_Label", "Segment_Regime", "Segment_Start_Time_UTC", "Segment_End_Time_UTC"):
-        _require_dims(ds, name, ("segments",))
 
-    wavelength_altitude = ("wavelength", "altitude")
-    block_wavelength = ("block_time", "wavelength")
-    block_wavelength_altitude = ("block_time", "wavelength", "altitude")
-    block_wavelength_fraction_altitude = (
-        "block_time",
-        "wavelength",
-        "residual_fraction",
-        "altitude",
-    )
-    block_wavelength_iteration = ("block_time", "wavelength", "mc_iteration")
-    block_wavelength_fraction_iteration = (
-        "block_time",
-        "wavelength",
-        "residual_fraction",
-        "mc_iteration",
-    )
-
-    for name in (
-        "effective_vertical_resolution_m",
-        "source_bin_count",
-        "aerosol_backscatter_mean",
-        "aerosol_extinction_mean",
-        "temporal_support_count",
-        "temporal_support_fraction",
-    ):
-        _require_dims(ds, name, wavelength_altitude)
-    for name in (
-        "molecular_backscatter",
-        "molecular_extinction",
-    ):
-        _require_dims(ds, name, block_wavelength_altitude)
-    for name in (
-        "range_corrected_signal_block",
-        "range_corrected_signal_error_block",
-        "aerosol_backscatter_nominal_block",
-        "aerosol_extinction_nominal_block",
-    ):
-        _require_dims(ds, name, block_wavelength_altitude)
-    for name in (
-        "aerosol_backscatter_mc_mean",
-        "aerosol_backscatter_mc_std",
-        "aerosol_backscatter_mc_q025",
-        "aerosol_backscatter_mc_q975",
-        "aerosol_extinction_mc_mean",
-        "aerosol_extinction_mc_std",
-        "aerosol_extinction_mc_q025",
-        "aerosol_extinction_mc_q975",
-        "mc_valid_fraction",
-    ):
-        _require_dims(ds, name, block_wavelength_fraction_altitude)
-    for name in (
-        "rayleigh_reference_altitude_m_block",
-        "rayleigh_reference_search_min_altitude_m_block",
-        "rayleigh_reference_search_max_altitude_m_block",
-        "rayleigh_reference_search_range_index_block",
-        "rayleigh_reference_fallback_used_block",
-        "rayleigh_reference_relative_slope_block",
-        "rayleigh_reference_relative_variance_block",
-        "rayleigh_reference_valid_fraction_block",
-        "rayleigh_reference_diagnostic_cost_block",
-        "rayleigh_reference_snr_median_block",
-        "rayleigh_reference_effective_resolution_m_block",
-        "rayleigh_reference_source_bin_count_block",
-        "contiguous_path_top_altitude_m_block",
-        "selection_success_fraction_block",
-        "kfs_backward_valid_flag",
-        "kfs_forward_valid_flag",
-        "kfs_backward_endpoint_altitude_m",
-        "kfs_forward_endpoint_altitude_m",
-        "retrieval_input_valid_flag",
-        "retrieval_input_invalid_reason",
-        "retrieval_success_flag",
-        "signal_source_flag",
-        "gluing_attempted_flag",
-        "gluing_success_flag",
-        "single_channel_fallback_flag",
-        "gluing_start_altitude_m",
-        "gluing_split_altitude_m",
-        "gluing_stop_altitude_m",
-        "gluing_slope",
-        "gluing_intercept",
-        "gluing_correlation",
-        "gluing_relative_rmse",
-        "gluing_relative_bias",
-    ):
-        _require_dims(ds, name, block_wavelength)
-    for name in (
-        "selected_reference_altitude_m_mc",
-        "selected_reference_search_min_altitude_m_mc",
-        "selected_reference_search_max_altitude_m_mc",
-        "selected_reference_search_range_index_mc",
-    ):
-        _require_dims(ds, name, block_wavelength_iteration)
-    for name in (
-        "kfs_backward_endpoint_altitude_m_mc",
-        "kfs_forward_endpoint_altitude_m_mc",
-    ):
-        _require_dims(ds, name, block_wavelength_fraction_iteration)
-    for name in (
-        "lidar_ratio_assumed_sr",
-        "lidar_ratio_std_sr",
-    ):
-        _require_dims(ds, name, block_wavelength)
-    for name in (
-        "retrieval_top_altitude_m",
-        "retrieval_success_fraction",
-    ):
-        _require_dims(ds, name, ("wavelength",))
-
+def _validate_segments_and_coordinates(ds: xr.Dataset) -> np.ndarray:
+    """Validate solar segments, progressive altitude grid, and residual fractions."""
     block_segment = np.asarray(ds["segment_id"].values).astype(str)
     block_regime = np.asarray(ds["solar_regime"].values).astype(str)
     block_elevation = np.asarray(ds["solar_elevation_deg"].values, dtype=np.float64)
@@ -273,7 +276,10 @@ def validate_level2_contract(ds: xr.Dataset) -> None:
     mapping = {label: regime for label, regime in zip(labels, segment_regimes, strict=True)}
     if any(segment not in mapping for segment in block_segment):
         raise ValueError("Level 2 segment_id contains values absent from Segment_Label.")
-    if any(mapping[segment] != regime for segment, regime in zip(block_segment, block_regime, strict=True)):
+    if any(
+        mapping[segment] != regime
+        for segment, regime in zip(block_segment, block_regime, strict=True)
+    ):
         raise ValueError("Level 2 segment_id and solar_regime disagree with the segment table.")
     if not str(ds.attrs.get("Solar_Position_Algorithm", "")).strip():
         raise ValueError("Level 2 lacks Solar_Position_Algorithm provenance.")
@@ -309,165 +315,116 @@ def validate_level2_contract(ds: xr.Dataset) -> None:
         raise ValueError("residual_fraction must contain finite non-negative scenarios.")
     if not np.any(residual == 0.0) or np.unique(residual).size != residual.size:
         raise ValueError("residual_fraction must include unique nominal f=0.")
+    return altitude
 
-    binary_names = (
-        "retrieval_input_valid_flag",
-        "retrieval_success_flag",
-        "rayleigh_reference_fallback_used_block",
-        "gluing_attempted_flag",
-        "gluing_success_flag",
-        "single_channel_fallback_flag",
-        "kfs_backward_valid_flag",
-        "kfs_forward_valid_flag",
-    )
-    for name in binary_names:
-        values = np.asarray(ds[name].values)
-        if not np.isin(values, (0, 1)).all():
+
+def _validate_support_and_branches(ds: xr.Dataset, altitude: np.ndarray) -> np.ndarray:
+    """Validate binary flags, KFS branch invariants, and temporal support summaries."""
+    for name in _BINARY_FLAGS:
+        if not np.isin(np.asarray(ds[name].values), (0, 1)).all():
             raise ValueError(f"{name} must contain only 0 or 1.")
 
-    integration_mode = str(ds.attrs.get("integration_mode", "")).strip().lower()
-    if integration_mode != "two_sided":
+    if str(ds.attrs.get("integration_mode", "")).strip().lower() != "two_sided":
         raise ValueError("Productive integration_mode must be 'two_sided'.")
     forward_valid = np.asarray(ds["kfs_forward_valid_flag"].values, dtype=np.int8)
-    forward_endpoint = np.asarray(
-        ds["kfs_forward_endpoint_altitude_m"].values, dtype=np.float64
-    )
+    forward_endpoint = np.asarray(ds["kfs_forward_endpoint_altitude_m"].values, dtype=np.float64)
     retrieval_success = np.asarray(ds["retrieval_success_flag"].values, dtype=np.int8)
     backward_valid = np.asarray(ds["kfs_backward_valid_flag"].values, dtype=np.int8)
     if not np.array_equal(retrieval_success, backward_valid):
-        raise ValueError(
-            "retrieval_success_flag must equal nominal backward-branch validity."
-        )
-    backward_endpoint = np.asarray(
-        ds["kfs_backward_endpoint_altitude_m"].values, dtype=np.float64
-    )
+        raise ValueError("retrieval_success_flag must equal nominal backward-branch validity.")
+    backward_endpoint = np.asarray(ds["kfs_backward_endpoint_altitude_m"].values, dtype=np.float64)
     if np.any((retrieval_success == 1) & ~np.isfinite(backward_endpoint)):
         raise ValueError("Every successful retrieval requires a finite backward endpoint.")
     if np.any((forward_valid == 1) & ~np.isfinite(forward_endpoint)):
         raise ValueError("Every valid forward branch requires a finite forward endpoint.")
-    expected_success_fraction = np.mean(retrieval_success == 1, axis=0)
-    if not _same_with_nan(ds["retrieval_success_fraction"].values, expected_success_fraction):
+    if not _same_with_nan(ds["retrieval_success_fraction"].values, np.mean(retrieval_success == 1, axis=0)):
         raise ValueError("retrieval_success_fraction must equal the successful block fraction.")
 
-    nominal_beta = np.asarray(
-        ds["aerosol_backscatter_nominal_block"].values, dtype=np.float64
-    )
-    expected_support_count = np.count_nonzero(np.isfinite(nominal_beta), axis=0).astype(
-        np.int32
-    )
-    observed_support_count = np.asarray(ds["temporal_support_count"].values, dtype=np.int32)
-    if not np.array_equal(observed_support_count, expected_support_count):
+    nominal_beta = np.asarray(ds["aerosol_backscatter_nominal_block"].values, dtype=np.float64)
+    expected_support = np.count_nonzero(np.isfinite(nominal_beta), axis=0).astype(np.int32)
+    observed_support = np.asarray(ds["temporal_support_count"].values, dtype=np.int32)
+    if not np.array_equal(observed_support, expected_support):
         raise ValueError(
             "temporal_support_count must equal finite nominal block support at each altitude."
         )
-    expected_support_fraction = expected_support_count.astype(np.float64) / float(
-        ds.sizes["block_time"]
-    )
-    if not _same_with_nan(ds["temporal_support_fraction"].values, expected_support_fraction):
+    expected_fraction = expected_support.astype(np.float64) / float(ds.sizes["block_time"])
+    if not _same_with_nan(ds["temporal_support_fraction"].values, expected_fraction):
         raise ValueError("temporal_support_fraction must equal temporal_support_count / block count.")
-
-    expected_beta_mean = _finite_mean(nominal_beta, axis=0)
-    if not _same_with_nan(ds["aerosol_backscatter_mean"].values, expected_beta_mean):
-        raise ValueError(
-            "aerosol_backscatter_mean must be the finite-only nominal block mean."
-        )
-    nominal_alpha = np.asarray(
-        ds["aerosol_extinction_nominal_block"].values, dtype=np.float64
-    )
-    expected_alpha_mean = _finite_mean(nominal_alpha, axis=0)
-    if not _same_with_nan(ds["aerosol_extinction_mean"].values, expected_alpha_mean):
+    if not _same_with_nan(ds["aerosol_backscatter_mean"].values, _finite_mean(nominal_beta, axis=0)):
+        raise ValueError("aerosol_backscatter_mean must be the finite-only nominal block mean.")
+    nominal_alpha = np.asarray(ds["aerosol_extinction_nominal_block"].values, dtype=np.float64)
+    if not _same_with_nan(ds["aerosol_extinction_mean"].values, _finite_mean(nominal_alpha, axis=0)):
         raise ValueError("aerosol_extinction_mean must be the finite-only nominal block mean.")
 
     top = np.asarray(ds["retrieval_top_altitude_m"].values, dtype=np.float64)
     for wavelength_index in range(ds.sizes["wavelength"]):
-        support = np.flatnonzero(observed_support_count[wavelength_index] > 0)
+        support = np.flatnonzero(observed_support[wavelength_index] > 0)
         expected_top = float(altitude[support[-1]]) if support.size else np.nan
-        if not np.isclose(
-            top[wavelength_index],
-            expected_top,
-            rtol=0.0,
-            atol=1.0e-9,
-            equal_nan=True,
-        ):
+        if not np.isclose(top[wavelength_index], expected_top, rtol=0.0, atol=1.0e-9, equal_nan=True):
             raise ValueError(
                 "retrieval_top_altitude_m must match the highest altitude with period support."
             )
+    return retrieval_success
 
-    mc_valid = np.asarray(ds["mc_valid_fraction"].values, dtype=np.float64)
-    finite_mc = np.isfinite(mc_valid)
-    if np.any((mc_valid[finite_mc] < 0.0) | (mc_valid[finite_mc] > 1.0)):
-        raise ValueError("mc_valid_fraction must lie between 0 and 1 where finite.")
-    selection_fraction = np.asarray(
-        ds["selection_success_fraction_block"].values, dtype=np.float64
-    )
-    finite_selection = np.isfinite(selection_fraction)
-    if np.any(
-        (selection_fraction[finite_selection] < 0.0)
-        | (selection_fraction[finite_selection] > 1.0)
+
+def _validate_reference_and_completeness(ds: xr.Dataset, retrieval_success: np.ndarray) -> None:
+    """Validate MC/reference diagnostics and wavelength completeness metadata."""
+    for name, message in (
+        ("mc_valid_fraction", "mc_valid_fraction must lie between 0 and 1 where finite."),
+        (
+            "selection_success_fraction_block",
+            "selection_success_fraction_block must lie between 0 and 1 where finite.",
+        ),
+        (
+            "rayleigh_reference_valid_fraction_block",
+            "rayleigh_reference_valid_fraction_block must lie between 0 and 1.",
+        ),
     ):
-        raise ValueError(
-            "selection_success_fraction_block must lie between 0 and 1 where finite."
-        )
+        values = np.asarray(ds[name].values, dtype=np.float64)
+        finite = np.isfinite(values)
+        if np.any((values[finite] < 0.0) | (values[finite] > 1.0)):
+            raise ValueError(message)
 
-    references = np.asarray(
-        ds["rayleigh_reference_altitude_m_block"].values, dtype=np.float64
-    )
+    references = np.asarray(ds["rayleigh_reference_altitude_m_block"].values, dtype=np.float64)
     if np.any((retrieval_success == 1) & ~np.isfinite(references)):
-        raise ValueError(
-            "Every successful Level 2 block requires a finite selected reference altitude."
-        )
+        raise ValueError("Every successful Level 2 block requires a finite selected reference altitude.")
     selected_resolution = np.asarray(
-        ds["rayleigh_reference_effective_resolution_m_block"].values,
-        dtype=np.float64,
+        ds["rayleigh_reference_effective_resolution_m_block"].values, dtype=np.float64
     )
     selected_source_count = np.asarray(
-        ds["rayleigh_reference_source_bin_count_block"].values,
-        dtype=np.int64,
+        ds["rayleigh_reference_source_bin_count_block"].values, dtype=np.int64
     )
     if np.any((retrieval_success == 1) & (~np.isfinite(selected_resolution) | (selected_resolution <= 0.0))):
         raise ValueError("Every successful reference requires a positive effective resolution.")
     if np.any((retrieval_success == 1) & (selected_source_count <= 0)):
         raise ValueError("Every successful reference requires a positive native source-bin count.")
-    valid_fraction = np.asarray(
-        ds["rayleigh_reference_valid_fraction_block"].values, dtype=np.float64
-    )
-    finite_valid_fraction = np.isfinite(valid_fraction)
-    if np.any(
-        (valid_fraction[finite_valid_fraction] < 0.0)
-        | (valid_fraction[finite_valid_fraction] > 1.0)
-    ):
-        raise ValueError("rayleigh_reference_valid_fraction_block must lie between 0 and 1.")
 
-    requested = tuple(
-        int(value) for value in np.asarray(ds["requested_wavelengths"].values).tolist()
-    )
-    wavelength = tuple(
-        int(value) for value in np.asarray(ds["wavelength"].values).tolist()
-    )
-    processed = tuple(
-        int(value) for value in np.asarray(ds["processed_wavelengths"].values).tolist()
-    )
-    failed = tuple(
-        int(value) for value in np.asarray(ds["failed_wavelengths"].values).tolist()
-    )
+    requested = tuple(int(v) for v in np.asarray(ds["requested_wavelengths"].values).tolist())
+    wavelength = tuple(int(v) for v in np.asarray(ds["wavelength"].values).tolist())
+    processed = tuple(int(v) for v in np.asarray(ds["processed_wavelengths"].values).tolist())
+    failed = tuple(int(v) for v in np.asarray(ds["failed_wavelengths"].values).tolist())
     if requested != wavelength:
         raise ValueError("Schema-4 wavelength coordinate must equal requested_wavelengths exactly.")
     expected_processed = tuple(
-        wavelength[index]
-        for index in range(len(wavelength))
-        if np.any(retrieval_success[:, index] == 1)
+        wavelength[i] for i in range(len(wavelength)) if np.any(retrieval_success[:, i] == 1)
     )
-    expected_failed = tuple(value for value in wavelength if value not in expected_processed)
+    expected_failed = tuple(v for v in wavelength if v not in expected_processed)
     if processed != expected_processed or failed != expected_failed:
-        raise ValueError(
-            "processed_wavelengths/failed_wavelengths must match Level 2 block success."
-        )
+        raise ValueError("processed_wavelengths/failed_wavelengths must match Level 2 block success.")
     expected_completeness = "complete" if not failed else "partial"
     expected_status = "success" if not failed else "partial"
     if str(ds.attrs.get("product_completeness", "")) != expected_completeness:
         raise ValueError("product_completeness is inconsistent with wavelength support.")
     if str(ds.attrs.get("product_status", "")) != expected_status:
         raise ValueError("product_status is inconsistent with wavelength support.")
+
+
+def validate_level2_contract(ds: xr.Dataset) -> None:
+    """Validate Level 2 dimensions and scientific support semantics."""
+    _validate_dimensions(ds)
+    altitude = _validate_segments_and_coordinates(ds)
+    retrieval_success = _validate_support_and_branches(ds, altitude)
+    _validate_reference_and_completeness(ds, retrieval_success)
 
 
 __all__ = ["validate_level2_contract"]

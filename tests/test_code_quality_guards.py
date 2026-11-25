@@ -263,3 +263,31 @@ def test_a02_package_has_no_static_cyclic_import_pairs() -> None:
         }
     )
     assert not cycles, f"Static cyclic import pairs detected: {cycles}"
+
+
+def test_a01_refactored_level2_units_stay_under_150_lines() -> None:
+    """Refactored L2 dataset, contract, and retrieval units stay cohesive (<=150 lines)."""
+    targets = (
+        (PACKAGE_ROOT / "level2" / "level2_dataset.py", "retrieve_wavelength", None),
+        (PACKAGE_ROOT / "level2" / "level2_dataset.py", "build_level2_dataset", None),
+        (PACKAGE_ROOT / "io" / "level2_contract.py", "validate_level2_contract", None),
+        (PACKAGE_ROOT / "level2" / "two_sided_retrieval.py", "retrieve_two_sided_profile_resolved", 8),
+        (PACKAGE_ROOT / "level2" / "uncertainty_mc.py", "run_selection_aware_monte_carlo_resolved", 8),
+    )
+    for path, func_name, max_params in targets:
+        tree = _tree(path)
+        matches = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == func_name
+        ]
+        assert len(matches) == 1, f"Expected single definition of {func_name} in {path}"
+        fn = matches[0]
+        length = (fn.end_lineno or fn.lineno) - fn.lineno + 1
+        assert length <= 150, f"{path.name}:{func_name} is {length} lines (>150)"
+        if max_params is not None:
+            total_params = (
+                len(fn.args.posonlyargs) + len(fn.args.args) + len(fn.args.kwonlyargs)
+            )
+            assert total_params <= max_params, (
+                f"{path.name}:{func_name} has {total_params} params (>{max_params})"
+            )
