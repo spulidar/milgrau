@@ -210,3 +210,46 @@ def test_handler_levels_are_independent_while_logger_uses_most_verbose(tmp_path:
         assert logger.level == logging.DEBUG
     finally:
         _close_handlers(logger)
+
+
+def test_l02_jsonl_log_with_run_id_rotation_and_multiline_traceback(tmp_path: Path) -> None:
+    import json
+    from logging.handlers import RotatingFileHandler
+
+    logger = setup_logger(
+        "TEST_JSONL_RUN",
+        config=_config(tmp_path, console_level="WARNING", file_level="DEBUG"),
+        run_id="run-l02-test",
+        jsonl=True,
+        max_bytes=4096,
+        backup_count=2,
+    )
+    try:
+        file_handlers = [h for h in logger.handlers if isinstance(h, RotatingFileHandler)]
+        assert len(file_handlers) == 2
+
+        bound = bind_log_context(
+            logger,
+            pipeline="L1",
+            session_id="spu_20240101-0000Z_20240101-0100Z",
+            stage="atmosphere",
+        )
+        bound.info("first event\nwith newline")
+        try:
+            raise ValueError("synthetic jsonl failure")
+        except ValueError:
+            bound.error("caught failure", exc_info=True)
+        for handler in logger.handlers:
+            handler.flush()
+
+        jsonl_path = tmp_path / "test_jsonl_run.jsonl"
+        assert jsonl_path.is_file()
+        records = [json.loads(line) for line in jsonl_path.read_text(encoding="utf-8").splitlines()]
+        assert len(records) == 2
+        assert all(rec["run_id"] == "run-l02-test" for rec in records)
+        assert records[0]["pipeline"] == "L1"
+        assert records[0]["stage"] == "atmosphere"
+        assert records[0]["message"] == "first event | with newline"
+        assert "synthetic jsonl failure" in records[1]["traceback"]
+    finally:
+        _close_handlers(logger)

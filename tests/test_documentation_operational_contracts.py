@@ -155,3 +155,45 @@ def test_nearest_scc_weather_hour_uses_compatible_datetime_units() -> None:
     assert result["temperature_c"].tolist() == [20.0]
     assert result["pressure_hpa"].tolist() == [1002.0]
     assert result["weather_time"][0] == np.datetime64("2025-01-01T00:00:00")
+
+
+@pytest.mark.parametrize(
+    ("subcommand", "expected_flags"),
+    [
+        ("upload", ("--dry-run", "--confirm", "--replace-existing", "--skip-backup", "--resume-after-delete")),
+        ("status", ("--id", "--remote", "--backup")),
+        ("download", ("--id", "--session")),
+    ],
+)
+def test_t02_scc_subcommand_help_matches_documented_cli_surface(
+    subcommand: str,
+    expected_flags: tuple[str, ...],
+) -> None:
+    from milgrau.cli import scc
+
+    parser = scc._parser()
+    subparsers_action = next(
+        action for action in parser._actions if getattr(action, "choices", None)
+    )
+    help_text = subparsers_action.choices[subcommand].format_help()
+    for flag in expected_flags:
+        assert flag in help_text, f"Missing {flag} in milgrau-scc {subcommand} --help"
+
+
+def test_t02_level0_schema_doc_matches_current_provenance_and_manifest_fields() -> None:
+    from pathlib import Path
+
+    doc_text = (Path(__file__).resolve().parents[1] / "docs" / "level0_schema.md").read_text(
+        encoding="utf-8"
+    )
+    for required_field in (
+        "source_code_sha256",
+        "processing_configuration_yaml",
+        "station_configuration_yaml",
+        "Input_File_Name",
+        "Input_File_Role",
+        "Input_File_Size_Bytes",
+        "Input_File_SHA256",
+        "source_inputs_manifest_sha256",
+    ):
+        assert required_field in doc_text, f"docs/level0_schema.md missing {required_field}"

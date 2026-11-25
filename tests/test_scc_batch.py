@@ -58,7 +58,7 @@ class Client:
 def _stubs(monkeypatch: pytest.MonkeyPatch, *, fail_submit=None):
     submitted = []
 
-    def submit(config, path, client, *, replace_existing, skip_backup=False):
+    def submit(config, path, client, *, replace_existing, skip_backup=False, run_id=None):
         assert skip_backup is False, "Batch replacement must never silently skip verified backup."
         submitted.append((path.name, replace_existing))
         if path.name == fail_submit:
@@ -284,7 +284,8 @@ def test_cli_rejects_batch_skip_backup_and_defaults_single_id_to_verified_backup
 
     calls: list[tuple[bool, bool]] = []
 
-    def fake_submit(_cfg, _path, _client, *, replace_existing=False, skip_backup=False):
+    def fake_submit(_cfg, _path, _client, *, replace_existing=False, skip_backup=False, run_id=None):
+        assert run_id is not None
         calls.append((replace_existing, skip_backup))
         return {"measurement_id": ID1, "remote_page": "https://scc.example.test/record/"}
 

@@ -48,6 +48,7 @@ def submit_batch(
     *,
     replace_existing: bool = False,
     report_line: Callable[[str], None] = print,
+    run_id: str | None = None,
 ) -> BatchReport:
     """Batch one at a time; never treat an existing SCC ID as upload ownership.
 
@@ -131,13 +132,18 @@ def submit_batch(
             # submit() re-queries the API and independently enforces all
             # replacement preconditions, snapshots and exact-ID locks.
             is_replacement = bool(existing is not None and replace_existing)
+            submit_kwargs: dict[str, Any] = {}
+            if run_id is not None:
+                submit_kwargs["run_id"] = run_id
             if is_replacement:
                 result = submit(
                     config, path, client, replace_existing=True, skip_backup=False,
+                    **submit_kwargs,
                 )
             else:
                 result = submit(
                     config, path, client, replace_existing=False,
+                    **submit_kwargs,
                 )
             if result.get("status") == "already_identical":
                 report.identical += 1

@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from milgrau.config.loader import load_config
+from milgrau.io.logging_utils import new_run_id
+from milgrau.operations import ExitCode
 from milgrau.provenance import redact_secrets
 from milgrau.scc.packages import discover_pending, validate_upload_package
 
@@ -133,9 +135,11 @@ def _upload(config: dict[str, Any], args: argparse.Namespace) -> int:
     if args.identity is None:
         from milgrau.scc.batch import submit_batch
 
+        run_id = new_run_id()
         report = submit_batch(
             config, [Path(path) for path in packages], _client(config),
             replace_existing=args.replace_existing,
+            run_id=run_id,
         )
         print(
             "Batch summary: "
@@ -143,7 +147,7 @@ def _upload(config: dict[str, Any], args: argparse.Namespace) -> int:
             f"replaced={report.replaced}; identical={report.identical}; "
             f"skipped_existing={report.skipped_existing}; "
             f"failed={report.failed}; invalid={report.invalid}; "
-            f"unprocessed={report.remaining}."
+            f"unprocessed={report.remaining}; run_id={run_id}."
         )
         if report.stopped_at:
             print(
@@ -151,7 +155,7 @@ def _upload(config: dict[str, Any], args: argparse.Namespace) -> int:
                 "Review the SCC status and durable journal for that ID."
             )
         print("SCC inputs, scientific data and durable SCC archives were retained.")
-        return 0 if report.successful else 1
+        return int(ExitCode.OK if report.successful else ExitCode.ERROR)
 
     # Single-ID operation uses the same guarded workflow as before.
     path = Path(packages[0])
@@ -165,7 +169,8 @@ def _upload(config: dict[str, Any], args: argparse.Namespace) -> int:
             else ("replace_existing(verified_backup)" if args.replace_existing else "upload")
         )
     )
-    print(f"Plan: 1 package ({path.name}) | mode={mode_label}")
+    run_id = new_run_id()
+    print(f"Plan: 1 package ({path.name}) | mode={mode_label} | run_id={run_id}")
     from milgrau.scc.workflow import resume_after_uncertain_delete, submit
 
     client = _client(config)
@@ -175,13 +180,14 @@ def _upload(config: dict[str, Any], args: argparse.Namespace) -> int:
         result = submit(
             config, path, client, replace_existing=args.replace_existing,
             skip_backup=bool(args.skip_backup),
+            run_id=run_id,
         )
     print(
         f"SCC API confirmed {result['measurement_id']}: {result['remote_page']}. "
         "Submission is journalled in .state/scc; session SCC inputs are "
         "retained until the operator manages them manually."
     )
-    return 0
+    return int(ExitCode.OK)
 
 
 def _status(config: dict[str, Any], args: argparse.Namespace) -> int:
