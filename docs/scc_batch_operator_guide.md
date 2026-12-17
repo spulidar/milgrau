@@ -24,7 +24,7 @@ scc:
     get_retries: 2
 ~~~
 
-The default is `enabled: false`. The separate `scc.yaml` contains SCC server, product and channel identifiers; check it against the actual instrument era and remotely configured SCC products. It contains **no credentials**. Authentication is supplied separately through the supported environment-based mechanism.
+The default is `enabled: false`. The separate `scc.yaml` contains SCC server, product and channel identifiers; check it against the actual instrument era and remotely configured SCC products. It contains **no credentials**. For authentication, use [local credentials.py or environment variables](scc_native_client.md#installation-and-ownership).
 
 The SCC input file identity is not the same as the MILGRAU continuous session identifier. A long session may span solar regimes or months and produce several SCC `Measurement_ID` packages.
 

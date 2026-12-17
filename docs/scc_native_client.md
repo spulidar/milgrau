@@ -37,7 +37,24 @@ it never repeats a Quick Upload POST, authentication POST or DELETE.
 The previous `scc.upload.automatic`, `scc.upload.timeout_seconds` and
 `scc.upload.retries` configuration keys have been removed.
 
-Web-login credentials must be provided in the **local environment**:
+For an editable install, create a private, untracked `credentials.py` beside
+the repository's `config.yaml` and restrict access (`chmod 600 credentials.py`
+on Unix). Values are plaintext. The client reads literal string assignments
+without executing Python. No shell setup is needed.
+
+```python
+MILGRAU_SCC_USERNAME = "website-user"
+MILGRAU_SCC_PASSWORD = "website-password"
+# Uncomment both only if the HTTP gate requires separate credentials.
+# MILGRAU_SCC_BASIC_USERNAME = "http-user"
+# MILGRAU_SCC_BASIC_PASSWORD = "http-password"
+```
+
+The environment takes precedence separately for each pair. If either variable
+is set, supply the complete pair there or unset both to use the file.
+Never commit this file.
+
+Alternatively, set the website credentials in the **local environment**:
 
 - `MILGRAU_SCC_USERNAME`
 - `MILGRAU_SCC_PASSWORD`

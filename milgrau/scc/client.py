@@ -7,15 +7,45 @@ are NEVER automatically retried or assumed to have succeeded.
 
 from __future__ import annotations
 
+import ast
 import os
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urljoin, urlsplit
 
 from milgrau.scc.errors import SCCAlreadyExists, SCCRemoteError
-from milgrau.scc.packages import validate_upload_package
+
+# Anchor to the editable checkout, never a caller-controlled working directory.
+_CREDENTIALS_FILE = Path(__file__).resolve().parents[2] / "credentials.py"
+_WEBSITE = ("MILGRAU_SCC_USERNAME", "MILGRAU_SCC_PASSWORD")
+_BASIC = ("MILGRAU_SCC_BASIC_USERNAME", "MILGRAU_SCC_BASIC_PASSWORD")
+
+
+def _local_credentials() -> dict[str, str]:
+    """Read only literal SCC settings. Never import or execute local Python."""
+    try:
+        source = _CREDENTIALS_FILE.read_text(encoding="utf-8")
+        statements = ast.parse(source).body
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError):
+        # SyntaxError may include a line with a plaintext password.
+        raise SCCRemoteError("Cannot read or parse local credentials.py.") from None
+
+    values = {}
+    for node in statements:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name) or target.id not in _WEBSITE + _BASIC:
+            continue
+        if not isinstance(node.value, ast.Constant) or not isinstance(node.value.value, str):
+            raise SCCRemoteError(f"Use a string literal for {target.id} in credentials.py.")
+        values[target.id] = node.value.value
+    return values
 
 
 @dataclass(frozen=True)
@@ -27,16 +57,19 @@ class SCCCredentials:
 
     @classmethod
     def from_environment(cls) -> "SCCCredentials":
-        """No credentials are stored in YAML, manifests, logs or NetCDF."""
-        username = os.environ.get("MILGRAU_SCC_USERNAME")
-        password = os.environ.get("MILGRAU_SCC_PASSWORD")
+        """Prefer the environment per pair, without mixing account sources."""
+        web_env = any(key in os.environ for key in _WEBSITE)
+        basic_env = any(key in os.environ for key in _BASIC)
+        local = {} if web_env and basic_env else _local_credentials()
+        website = os.environ if web_env else local
+        basic = os.environ if basic_env else local
+        username, password = (website.get(key) for key in _WEBSITE)
         if not username or not password:
             raise SCCRemoteError(
-                "Set MILGRAU_SCC_USERNAME and MILGRAU_SCC_PASSWORD in the "
-                "local environment before using remote SCC operations."
+                "Set both MILGRAU_SCC_USERNAME and MILGRAU_SCC_PASSWORD "
+                "in the environment or in the project root credentials.py."
             )
-        basic_username = os.environ.get("MILGRAU_SCC_BASIC_USERNAME")
-        basic_password = os.environ.get("MILGRAU_SCC_BASIC_PASSWORD")
+        basic_username, basic_password = (basic.get(key) for key in _BASIC)
         if bool(basic_username) != bool(basic_password):
             raise SCCRemoteError(
                 "Set both MILGRAU_SCC_BASIC_USERNAME and MILGRAU_SCC_BASIC_PASSWORD, "
@@ -290,6 +323,8 @@ class SCCClient:
         An HTTP/network interruption after POST is an ambiguous state: the
         caller must query the remote Measurement_ID before any future upload.
         """
+        from milgrau.scc.packages import validate_upload_package
+
         manifest = validate_upload_package(path)
         identity = manifest["measurement_id"]
         from milgrau.level0.scc_staging import scc_raw_filename

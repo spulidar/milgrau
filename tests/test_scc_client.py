@@ -594,8 +594,9 @@ def test_admin_delete_rejects_stale_remote_snapshot_before_post() -> None:
 
 
 def test_https_origin_and_environment_credentials_are_strict(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
+    monkeypatch.setattr("milgrau.scc.client._CREDENTIALS_FILE", tmp_path / "credentials.py")
     for invalid in ["http://scc.example.test/", "https://name:pass@scc.example.test/",
                     "https://scc.example.test/path", "https://scc.example.test/?a=1"]:
         with pytest.raises(ValueError, match="HTTPS origin"):
