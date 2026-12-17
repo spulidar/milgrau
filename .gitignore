@@ -21,14 +21,11 @@ build/
 # ==========================================
 01-data/
 02-processed_data/
+data/
 measurements/
 .cache/
-# SCC durable private submission journal / remote archives (NOT disposable cache).
 .state/
 quarantine/
-campaign-output/
-two_sided_campaign_results/
-ql-measurements/
 
 # ==========================================
 # Logs & Temp Files
@@ -36,6 +33,8 @@ ql-measurements/
 logs/
 *.log
 *.tmp
+mascara_nuvens.py
+figura_nuvens.py
 
 # ==========================================
 # Security & Credentials (CRITICAL)
