@@ -160,3 +160,77 @@ If segment classifications change, Level 2 regime/segment selections and SCC day
 ## E. Next step once historical data are available
 
 Select the priority cases from section B, complete the evidence table, and sign off on the scientific differences independently. The exact result of this workbook must never be replaced by an assertion that CI or an independent mathematical approximation proved historical instrument accuracy.
+
+## F. Read-only inventory of historical acquisition rejections
+
+Use the checkout's offline audit helper before selecting recovery cases. It
+does not process signals, call weather/CDS/SCC services, write a header cache,
+quarantine raw files or replace products. Its only outputs are reports in a
+new directory; an existing report directory is refused. Keep reports under
+the Git-ignored `.state/validation/` tree (or outside the repository).
+
+From the repository root, with its development environment activated:
+
+~~~bash
+python -m tests.validation_helpers.level0_audit \
+  --config config.yaml \
+  --raw-root 01-data \
+  --product-root 02-processed_data \
+  --log logs/libids.log \
+  --output .state/validation/UNIQUE-AUDIT-ID
+~~~
+
+Repeat `--raw-root`, `--product-root` and `--log` to include preserved archives.
+Supply only actual Licel roots as raw inputs, never a parent containing products.
+For a relocated archive, explicitly supply
+`--historical-raw-map /original/raw/prefix=/preserved/raw/prefix`.
+Mappings preserve the entire relative path; filenames alone are never joined.
+They establish a candidate correspondence, not proof that the historical bytes
+are unchanged. The most specific prefix wins. Do not combine duplicate archive
+copies in one current inventory: they would be separate acquisition rows.
+
+The report contains:
+
+| File | Evidence and interpretation |
+| --- | --- |
+| `input_manifest.json` | SHA-256, size and mtime for all discovered raw files (including ignored extensions), supplied logs/configurations and all `.nc` files under product roots; captured before header QA and checked again afterward |
+| `provenance.json` | Revision, working-tree state, method source hashes, Python, command, resolved L0 settings and explicit archive mappings |
+| `historical_events.json` | Accepted/rejected totals for each logged QA occurrence; run start line and exact detail lines preserve reruns without summing them as distinct acquisitions |
+| `historical_rejections.csv` | Per-file logged reasons, shots, effective frequency as reported by that run, header duration, unrounded shots/frequency duration and signed discrepancy |
+| `current_headers.csv` | Current header inventory, exact UTC times, session/profile/calibration identity, dark association, current QA acceptance/reasons and duration diagnostics |
+| `current_sessions.json` | Current accepted/rejected counts by session and measurement/dark class; unassociated dark files remain explicitly separate |
+| `uninventoried_raw_paths.json` | Candidates omitted by the header parser; inspect their preserved bytes and parser diagnostics before treating them as acquisitions |
+| `historical_vs_current.csv` | Explicit path correspondence, agreement of shots/frequency/duration/class, current QA and session identity; unavailable raw files remain unavailable |
+| `recovery_review.json` | Per-session historical rejection comparison counts and candidate recoveries requiring review |
+| `summary.json` | Completion counts, changed-source list (must be empty) and outstanding scientific acceptance |
+
+The duration discrepancy is **header duration − shots / effective frequency**,
+in seconds. Effective frequency follows the current parser's active-channel
+`LaserUsed` selection for raw headers; log-only rates are not independently
+verified. Neither is a measured laser frequency. `compatible_with_timestamp_quantization`
+means a positive header differs by at most one second **and** lies within the
+configured jitter. Zero headers have their own category; negative/invalid
+durations and larger discrepancies remain explicit. Matching duration does
+not override shot-count or frequency QA, especially in mixed acquisition groups.
+The report invokes current session/class QA without altering its thresholds.
+
+Historical totals include both measurement and associated dark files. A
+`candidate_for_review` is a previously rejected path with matching logged header
+fields now accepted by current QA; it is **not** scientific recovery approval.
+Products are associated by exact session prefix in their filename, with hashes
+in the manifest. This is an exposure shortlist: changed session IDs, SCC
+partitions and actual source-manifest lineage still need review. No product
+match does not prove no product exists elsewhere.
+
+Before recovery, verify timestamp semantics and acquisition settings against
+original headers, validate binary payloads and O01 signal/time identity, and
+resolve suspect dark associations. Retain the original log revision/configuration
+if available; the present recipe must not be described as the historical one.
+Review P02 reuse and O02/O04/O05 publication safeguards before any replacement.
+Only then prepare a separate candidate output and compare values, masks and
+metadata against preserved products. Phase 2 baseline selection and scientific
+method changes remain dependent on that review.
+
+## G. Case-level recovery review
+
+The [December and October 2015 candidate review](level0_historical_recovery_review.md) records independent payload checks, source identity, time and dark-current blockers, and the separate-output plan. It remains an observational diagnostic, not scientific recovery acceptance.
