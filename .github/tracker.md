@@ -4,11 +4,31 @@ This tracker prioritizes **scientific validity, user operation and complete docu
 
 ## Codex handoff
 
-**Resume here · 17 December 2026 · main · Phase 1**
+**Resume here · 17 December 2026 · Phase 1 · L0-CASE-20261217**
 
-**Next task:** inventory historical LIBIDS turbulence rejections in read-only mode. The tracker has no recorded acceptance of the historical recovery. Start with the [Level 0 validation workbook](../docs/level0_validation_workbook.md) and the [Phase 1 checklist](#phase-1-data-integrity).
+**Next task:** resolve the absolute time basis and dark-current suitability
+for the two historical recovery candidates. The [case review](../docs/level0_historical_recovery_review.md)
+confirmed their payload and O01 identity against an independent byte reader,
+but the `Sao_Paul` header times are naive and currently treated as UTC. Find a
+contemporary independent clock reference for October and December 2015; record
+both UTC and station-local hypotheses until resolved. Do not stage SCC for the
+December turbulence case: 134 QA-accepted profiles have zero header duration,
+and all three associated dark files remain rejected. Review [Phase 1](#phase-1-data-integrity)
+and the [separate-output recovery plan](../docs/level0_historical_recovery_review.md#separate-output-recovery-plan).
+Historical recovery remains scientifically **unaccepted**.
 
-**First deliverable.** For each session, report accepted and rejected counts, rejection reasons, header duration, shot count, effective laser frequency, inferred duration and discrepancies. Distinguish plausible timestamp rounding from inconsistent records. List candidate sessions for recovery and affected downstream products. Record input and product hashes before any reprocessing.
+**Evidence and next deliverable.** Private reports:
+`.state/validation/20261217-l0-audit-v3/` and
+`.state/validation/20261217-l0-candidates-v1/`, both outside Git. The latter
+matched 6,069 raw payloads, selected-profile identity and 326 preserved product
+hashes; detailed limits appear in [L0-CASE-20261217](#l0-case-20261217--candidate-payload-and-identity-review).
+Document the clock reference and instrument setting evidence, then assess
+**P02**, **O02**, **O04** and **O05** before a separately written L0 comparison.
+Locate missing 2019 originals and the logged August 2024/2026 cases.
+
+**Repository state.** The historical L0 audit (`L0-HIST-20261217` /
+`L0-CASE-20261217`) and the opt-in Phase 4 Level 1 diagnostics
+(`CLOUD-MASK-20261217`, `PBL-DIAG-20261217`) are integrated on `main`.
 
 **If observations are unavailable**, check the inventory and QA code against synthetic cases, record missing inputs and leave observational acceptance open. Keep raw files, existing NetCDFs and private reports outside Git.
 
@@ -55,6 +75,8 @@ Start with the inventory above. Trace **O01** profile identity through dark curr
 ### B. LIBIDS — Level 0
 
 - [ ] **Investigate possible false rejections of historical turbulence acquisitions in LIBIDS (L0) QA and validate safe recovery.** During archive reprocessing, some turbulence sessions lost all measurements to `invalid_or_inconsistent_duration`, sometimes alongside `shot_count_outlier`. Plausible short acquisitions included 10 shots at 20 Hz (0.5 s physically, 1 s in the Licel header). Logs also showed zero header durations and larger discrepancies, including 601 shots at 20 Hz (about 30.05 s physically versus about 60 s in the header). Per-file comparisons now use fractional durations without integer rounding. **Historical data still require scientific validation.** Check timestamp semantics and resolution, historical settings and effective laser frequency against original files. Assess duration and shot tolerances by acquisition regime, including mixed groups, zeros and systematic discrepancies, while retaining rejection of genuinely invalid files. Check SCC time normalization and provenance. Test accepted and rejected real cases from different years. Define incremental recovery for fully and partially rejected sessions **while preserving existing NetCDF files and prior evidence**. Record results, acceptance criteria and regression tests before closing.
+  The available-source inventory is complete under [L0-HIST-20261217](#l0-hist-20261217--read-only-exposure-inventory);
+  payload/identity checks, missing originals, recovery safety and scientific acceptance remain open.
 - [ ] Check any classification ambiguity caused by raw paths containing
   the string `dark` before changing the observed data-selection behavior.
 
@@ -97,6 +119,7 @@ Resolve units and geometry first. Review the photon background, molecular ratio 
 ### C. LIPANCORA — Level 1
 
 - [ ] Assess instrumental edge cases and scientific differences across historical station profiles.
+- [ ] **Validate and decide promotion of the opt-in Level 1 WCT + tracking PBL diagnostic (`milgrau/level1/pbl_diagnostic.py`).** Opt-in implementation (`milgrau-lipancora --pbl-diagnostic`, `*_L1_pbl.nc`, [viz/pbl.py](../milgrau/viz/pbl.py)) is complete under [PBL-DIAG-20261217](#pbl-diag-20261217--opt-in-l1-wct--tracked-pbl-diagnostic) with channel priority `1064.AN -> 532.AN`, multi-scale Haar WCT (`180/300/450 m`), daytime entrainment variance, Viterbi temporal tracking, cumulus-topped LCL cloud-base anchoring, elevated/residual layer separation (`pbl_secondary_layer_km`), overlap-caution flagging (`< 0.65 km`) and near-synoptic (`|Δt| ≤ 2 h`) radiosonde $\theta$/parcel QA references. Remaining validation: systematic near-synoptic radiosonde comparison (`|Δt| ≤ 1–2 h`), `1064.AN` vs. `532.AN` overlap check under **C04**, and acceptance decision before considering replacement of canonical `PBL_Height_km`.
 
 | ID and finding | Severity | Status | Current evidence | Commits | Next action or check |
 | --- | --- | --- | --- | --- | --- |
@@ -111,17 +134,16 @@ Resolve units and geometry first. Review the photon background, molecular ratio 
 
 ## Phase 4. Cloud mask
 
-The reference scripts can be reviewed immediately. Compare the optional L1 diagnostic with Phase 2 cases before considering changes to L2 eligibility. Record whether the reference scripts are available and which revisions were evaluated.
+The reference scripts have been reviewed and an opt-in Level 1 diagnostic implementation is in place (see [CLOUD-MASK-20261217](#cloud-mask-20261217--opt-in-l1-cloud-mask-diagnostic-and-log-quicklooks)). Compare the optional L1 diagnostic with Phase 2 cases before considering changes to L2 eligibility.
 
 ### Cloud mask review
 
 - [ ] Determine whether preliminary `level2.cloud_screening` should remain
-  an explicitly disabled research API, be integrated or be retired. See the [cloud mask review](#cloud-mask-review).
-- [ ] **Evaluate how to integrate the two supplied reference scripts into MILGRAU.** Compare Giovanni Souza’s `mascara_nuvens.py` (v1, 5 November 2026) and `figura_nuvens.py` with the existing [cloud screening functions](../milgrau/level2/cloud_screening.py) and [quicklooks](../milgrau/viz/quicklooks.py). Record the source versions and recommend whether to extend, replace or retain the experimental API.
-  - **Detection.** Reproduce the L1 `532.PC` case. Check the pressure/temperature proxy, vertical rebinning, local percentile baseline, MAD noise estimate, adjacent bins and persistence across profiles. Test the tropopause fallback, missing channels and invalid values. Prevent temporal gaps from joining separate clouds.
-  - **Profile selection.** Separate the time–height cloud mask from profile exclusion. Evaluate the prototype’s 9 km high-cloud threshold, opacity test (15.5–18.5 km signal below 30% of the local reference) and one-profile padding. Check when low clouds are retained and how nighttime selection affects coverage. Treat thresholds as candidates for validation.
-  - **Data and plots.** Map the prototype’s `.npz` fields to a proposed diagnostic product with UTC times, heights, cloud base, opacity, exclusion reasons, missing-data flags and method provenance. Verify that the mask aligns with the RCS quicklook after subsampling and gap insertion. Replace machine-specific paths with MILGRAU configuration.
-  - **Acceptance.** Compare manually reviewed clear, aerosol-rich, low-cloud, cirrus and opaque cases across day/night transitions. Report false detections, missed clouds, retained profiles and changes to L2 reference selection and retrievals. Keep screening opt-in during evaluation and verify unchanged outputs when disabled.
+  an explicitly disabled research API, be integrated or be retired. See the [cloud mask review](#cloud-mask-review) and [cleanup review](../docs/cleanup_review.md). *(Decision during Phase 4 evaluation: retained unchanged and disabled by default to preserve L2 recipe/P02 compatibility; final retire/keep decision deferred until post-Phase 2 acceptance.)*
+- [ ] **Evaluate and refine the opt-in L1 cloud-mask diagnostic derived from the two supplied reference scripts.** Giovanni Souza’s `mascara_nuvens.py` (v1, 5 November 2026; SHA-256 `dae03604f5174bc5a8fc954f7c28b29f5b7fed0db3b80bd55dd300219d818eef`) and `figura_nuvens.py` (SHA-256 `70c26b262ec0b74fbc1ee8f2ea89421178dd1a30daae5bb18d62aec95bd74d8c`) were reviewed against [cloud screening functions](../milgrau/level2/cloud_screening.py) and [quicklooks](../milgrau/viz/quicklooks.py) and implemented as an opt-in L1 diagnostic ([cloud_mask.py](../milgrau/level1/cloud_mask.py), [viz/cloud_mask.py](../milgrau/viz/cloud_mask.py), CLI `milgrau-lipancora --cloud-mask`) with log-scale quicklooks (`visualization.quicklook.color_scale: "log"`). Remaining open scientific refinements and validation gates:
+  - **Opacity edge cases (partially resolved — SNR gating implemented in method v2).** Daytime low-SNR false `opaque` flags are now eliminated by gating the 15.5–18.5 km opacity reference with `min_reference_snr = 5.0` combining propagated shot noise, correlated `background_standard_error * r^2`, and empirical first-difference scatter (`opacity_reference_snr` stored in `*_L1_cloudmask.nc`). Still open: test an absolute/molecular fallback for 100%-overcast nights where local p90 self-referencing can miss persistent opacity.
+  - **PBL and biomass-burning smoke vs. cloud discrimination (implemented in method v3; pending multi-session acceptance).** Warm lower-troposphere components (`top < 6 km` and `T > -10 °C`, non-opaque) are evaluated against tracked WCT PBL containment, peak-to-below-base contrast (`< 5.0`), and temporal texture (`dt_var < 0.08`) to reclassify smooth PBL tops and stratified smoke/aerosol plumes into explicit `CLOUD_AEROSOL_OR_PBL (2)` (`profile_has_aerosol_or_pbl_layer`) while preserving sharp cumulus, optically opaque low clouds, and cold/high cirrus (`1`). Still open: evaluate multispectral `1064/532` and `532/355` particulate Color Ratio where daytime 1064 calibration/SNR permits, and audit edge cases (e.g., thin stratus/haze) across additional sessions.
+  - **Acceptance.** Compare manually reviewed clear, aerosol/smoke-rich, low-cloud, cirrus and opaque cases across day/night transitions (including Phase 2 frozen baseline sessions). Report false detections, missed clouds, retained profiles and changes to L2 reference selection and retrievals. Keep screening opt-in during evaluation and verify unchanged L1/L2 outputs when disabled.
 
 ## Phase 5. Scientific validation
 
@@ -283,6 +305,195 @@ A section should be marked complete only after it provides, where appropriate:
 ## Completed work and evidence
 
 This section records completed engineering and documentation work. The remaining checks in the last column belong to the relevant phases above. Recheck **A02**, **A03**, **A05**, **A06** and **L02** during Phase 6 maintenance.
+
+### L0-CASE-20261217 — Candidate payload and identity review
+
+- [x] Compare every available file in the two recovery candidates with an independent, exact-byte Licel reader and current parser.
+- [x] Check QA-selected profile order, filepath, shots, signal tensor and hashes through the productive group parser and L0 alignment helper.
+- [x] Identify zero-duration SCC and dark-current blockers; write a separate-output recovery plan.
+
+**Evidence.** [Case worksheet and recovery plan](../docs/level0_historical_recovery_review.md);
+private report `.state/validation/20261217-l0-candidates-v1/`. The report
+contains 6,069/6,069 matched file payloads (6,067 December, 2 October),
+5,957/5,957 QA-selected measurement identities matched (5,956 and 1), no
+parse-group or identity mismatch, and zero changed source/product hashes.
+The largest absolute analog/PC array difference against the independent reader
+was `2.84e-14` in December and `8.88e-16` in October (comparison tolerance
+`rtol=1e-13`, `atol=1e-12`). All 326 inventoried NetCDFs were rehashed and
+preserved. `parsed_paths` in the report includes the three December dark files
+that **remain QA rejected**; successful byte parsing does not accept them.
+
+**Instrument and time findings.** December active channels use laser 2 at a
+header rate of 20 Hz; October uses laser 2 at 10 Hz. The December experiment
+note corroborates 10 shots and says dark current was collected only at the end.
+The three dark headers declare 2,000 shots at 20 Hz (100 s inferred) against
+200/201 s recorded, and their 532 AN/PC grid is 15 m rather than the
+measurements' 7.5 m. For December's 5,956 QA-accepted profiles, 134 have
+zero-second headers. Current SCC normalization preserves subsecond acquisitions
+and the SCC exporter rejects these nonpositive intervals. The October accepted
+subset contains only one profile, so its original session end is not a valid
+accepted-product bound.
+
+The raw time fields are naive and labeled `Sao_Paul`/`Sao Paul`; the code
+assumes they are UTC. A preserved archive note records daylight saving from
+18 October 2015 to 22 February 2016. If these clocks instead stored São Paulo
+local time, October and December candidate UTC times shift by three and two
+hours respectively. Header labels and that note alone do not decide the clock
+basis. Solar, weather, dark association, session IDs and SCC partitions remain
+scientifically unresolved until an independent time reference is found.
+
+**Reproduction and hashes.** Run the command in the case worksheet using a
+new output directory. The report SHA-256 digests are `summary.json`:
+`449f9ccfbdcbecfa3d63c22fed183bce7016e20bcef32fba9a7b636d3749a339`,
+`source_manifest.json`: `9464aa58cecde007fc5a87407cf93ea99bfc2a86d6d534e8cfdf93cfa40fdc33`,
+`provenance.json`: `dc82de28814756899a13d8d0b172504f0ed894f2b7e39c19357dd5ddabf5d9a1`.
+The report records the exact revision, method hashes, config and inputs. Eight
+new offline tests cover exact framing, malformed bytes, bounded group identity,
+signal mismatch, source preservation and SCC zero-duration refusal. A focused
+102-test L0/QA/SCC run passed with Ruff; no full-suite or independent scientific
+acceptance is claimed. The implementation, worksheet, tests and this handoff
+are committed on `codex/l0-historical-audit` (see `git log -3 --oneline` in
+`/tmp/milgrau-l0-audit-20261217`).
+
+**Pending / next:** independent 2015 clock reference, validated dark-current
+setting and use policy, the zero-duration SCC representation, accepted-subset
+session identity, missing originals, P02/O02/O04/O05 recovery safeguards and
+separate L0/L1/L2 comparison outputs. Phase 4 is proceeding independently;
+this work does not change cloud-mask files. Keep scientific acceptance open.
+
+### L0-HIST-20261217 — Read-only exposure inventory
+
+- [x] Inventory available historical QA logs and current raw headers without reprocessing.
+- [x] Preserve per-file reasons, duration diagnostics, source/product hashes and separate QA occurrences.
+- [x] Test synthetic quantization, zeros, inconsistent durations, mixed groups, explicit path correspondence and source preservation.
+
+**Change and commit.** `030a797` adds the offline
+[audit helper](../tests/validation_helpers/level0_audit.py),
+[regression tests](../tests/test_level0_audit.py) and
+[workbook protocol](../docs/level0_validation_workbook.md#f-read-only-inventory-of-historical-acquisition-rejections).
+No productive scientific method, threshold, signal value, mask or product metadata
+was changed. No L0/L1/L2/SCC product was generated, replaced or remotely operated on.
+The tracker handoff is recorded in the following documentation commit on the
+same branch (`git log codex/l0-historical-audit -- .github/tracker.md`).
+
+**Scope and reproducibility.** Final report:
+`.state/validation/20261217-l0-audit-v3/`. The run records source revision
+`ff516a01f957ef3f016058c30f7762cf5faaf6aa` plus exact audit/method source hashes
+(the helper subsequently committed as `030a797`), Python 3.14.10, effective
+configuration, command and explicit path relocation. QA settings were
+fraction `0.002`, minimum shot tolerance `1`, header jitter `1.0 s`.
+Run from the original repository root, choosing a **new** report directory:
+
+~~~bash
+.venv/bin/python -m tests.validation_helpers.level0_audit \
+  --raw-root 01-data --raw-root data/01-dataa \
+  --product-root 02-processed_data --product-root data/02-processed_dataa \
+  --log logs/libids.log \
+  --historical-raw-map "$PWD/01-data/2015=$PWD/data/01-dataa/2015" \
+  --output .state/validation/20261217-l0-audit-v4
+~~~
+
+If the repository moves, use the historical absolute prefix recorded in
+`provenance.json`; do not guess correspondences by basename.
+The user reorganized the raw/product trees during the earlier `v2` run:
+it stopped at a missing source during final verification and is **incomplete**.
+`v1` completed on the previous tree with unchanged hashes; retain it as prior
+evidence. After the user confirmed the move had finished, `v3` completed with
+**zero changed sources**. The helper now also records removals/additions in a
+failed completion summary. These directories and all raw/private reports remain ignored by Git.
+
+| Final evidence | Result |
+| --- | --- |
+| Sources/configurations/logs/products fingerprinted | 20,146 files; SHA-256 and size/mtime verified before/after the audit |
+| Current raw discovery | 19,702 candidates; 19,654 inventoried headers; 48 omitted by header parsing, individually listed |
+| Current sessions | 140 sessions across available 2015, 2024, 2025 and 2026 inputs |
+| Measurement QA | 17,456 accepted; 578 rejected |
+| Dark-current QA | 1,362 accepted; 43 rejected; 215 unassociated (not counted as accepted/rejected) |
+| Historical log coverage | 149 QA occurrences / 149 session IDs in 4 runs; 14,341 accepted and 91,615 rejected; all rejection details present |
+| Historical duration diagnostics | 91,147 compatible with whole-second quantization; 154 zero headers within jitter; 308 discrepancies above jitter; 6 exact durations |
+| Historical rejection reasons | 91,614 duration flags and 761 shot-outlier flags; reasons overlap |
+| Explicit historical/raw comparison | 5,957 now-accepted candidates; 612 still rejected; 85,046 unavailable raw paths; no header-field differences among matched records |
+| Existing products | 326 NetCDFs hashed: 114 L0, 108 L1, 104 L2; no SCC NetCDFs identified in these roots |
+| Potential downstream exposure | 114 products match 41 historically partially rejected sessions by exact session filename; full lineage/partition audit remains open |
+
+Historical totals include measurement and associated dark files. Current and
+historical populations differ; do not subtract their aggregate totals to infer
+recovery. Path/header agreement does not reconstruct a historical raw hash or
+prove historical settings. Current header QA does not validate binary payloads.
+
+**Recovery candidates, not approvals:**
+
+| Session | Recorded historical QA | Current header evidence | Remaining blockers |
+| --- | --- | --- | --- |
+| `spu_20151218-0946Z_20151218-1222Z` | 0 accepted / 6,067 rejected | 5,956 accepted measurements: 134 × (10 shots, 20 Hz, 0 s header), 5,710 × (10, 20 Hz, 1 s), 112 × (11, 20 Hz, 1 s). Inferred durations 0.5/0.55 s. | 108 measurements remain rejected: 107 have 2 s headers, and one has 1 shot. All 3 associated dark files have 2,000 shots at 20 Hz but 200/201 s headers (100/101 s discrepancy). Resolve acquisition semantics, payload identity and suitable dark current. |
+| `spu_20151002-2037Z_20151002-2040Z` | 0 accepted / 2 rejected | 45 shots at 10 Hz, 5 s header, 4.5 s inferred now accepted. | Other file: 53 shots at 10 Hz, 6 s header, 5.3 s inferred still rejected as shot outlier. Review mixed settings, one-profile support and session identity after selection. |
+
+Neither candidate has a matching existing product in the inspected roots.
+Any future canonical L0, corrected L1, L2 selection/retrieval, plots and SCC
+derivatives require separate candidate outputs and review. Five other available
+sessions still have every measurement rejected; none was automatically relaxed.
+The 24 logged August 2019 sessions (including 9 fully rejected) lack originals
+in the inspected roots. The previously logged August 2024/2026 rejection paths
+are also unavailable in the final tree. The specific 601-shot / 20 Hz / 60 s
+example was **not** found in this log/raw scope; its rejection is covered only
+by synthetic regression tests here.
+
+**Evidence hashes (SHA-256):**
+
+| Artifact | Digest |
+| --- | --- |
+| `v3/input_manifest.json` | `64b465907c52df3814333acddf20fb7c492adf2d86338373a3180a3bc5848a40` |
+| `v3/summary.json` | `e53e94f35594930688fc7ceb037426867078a79f68aefff859ae9e1e97b7449f` |
+| `v3/provenance.json` | `817f8efd13ca23bb3e85bd649a26b2f6e8227be9881f58096c2ad3fd15296cfa` |
+| Historical `libids.log` | `d1a59c100a32a66f80c974c66afcdd06ed717df1c6e39f80538093f08dac24d6` |
+| `config.yaml` | `033f9a4f5d6550fdb0a7737a3cfc813506957033a8d25af2f385e59ee2b0f2f6` |
+| `station.yaml` | `c9c441eb1f1593b2562c6db852c99bbb430b2b530940186111612db5166eb236` |
+
+**Tests and environment.** 119 selected tests passed:
+
+~~~bash
+PATH="$PWD/.venv/bin:$PATH" .venv/bin/pytest -q \
+  tests/test_level0_audit.py tests/test_level0_quality.py tests/test_inventory.py \
+  tests/test_licel.py tests/test_licel_header_cache.py tests/test_level0_netcdf.py \
+  tests/test_level0_processing_results.py tests/test_documentation_operational_contracts.py
+.venv/bin/ruff check milgrau tests
+.venv/bin/python -m pip check
+~~~
+
+Ruff and dependency consistency passed; audit `--help` was checked. An initial
+run had 6 CLI-installation failures (PATH and stale editable entry points),
+resolved by installing the missing build backend, refreshing the editable
+package without changing runtime dependencies, and using the virtualenv PATH.
+No full suite, cross-platform CI or independent scientific acceptance is claimed.
+
+**Pending / resume:** case-level payload and O01 identity checks, timestamp
+semantics (including historical timezone notes), dark-current suitability,
+missing originals, SCC time/partition provenance, P02 reuse and O02/O04/O05
+recovery safeguards. Only afterward prepare separately written comparison
+products and seek an evidence-based scientific acceptance decision. Preserve
+the existing `main` rebase while integrating the audit commits.
+
+### CLOUD-MASK-20261217 — Opt-in L1 cloud-mask diagnostic and log quicklooks
+
+- [x] Review `mascara_nuvens.py` (v1, 5 November 2026, SHA-256 `dae03604f5174bc5a8fc954f7c28b29f5b7fed0db3b80bd55dd300219d818eef`) and `figura_nuvens.py` (SHA-256 `70c26b262ec0b74fbc1ee8f2ea89421178dd1a30daae5bb18d62aec95bd74d8c`) against `milgrau/level2/cloud_screening.py` and `milgrau/viz/quicklooks.py`.
+- [x] Implement opt-in L1 2D cloud-mask diagnostic (`milgrau/level1/cloud_mask.py`), atomic NetCDF schema (`*_L1_cloudmask.nc`), incremental reuse check, and CLI (`milgrau-lipancora --cloud-mask [--cloud-mask-output-dir DIR] [-i ...] [--force]`) without changing default L1/L2 outputs (`level1.cloud_mask.enabled: false`, `inversion.cloud_screening.enabled: false`).
+- [x] Apply v1 physical/engineering corrections: ASL→AGL tropopause conversion (`Tropopause_CPT_Valid` + legacy `-999.0` fallback), clean uniform vertical rebinning in meters (`60 m`), NaN and `pc_saturation_mask` propagation (no zero-filling), temporal-gap-aware 2D persistence and gap/segment-aware profile dilation, tri-state opacity reporting, and separation of detection, profile exclusion and `solar_regime`.
+- [x] Add configurable `visualization.quicklook.color_scale: "log"` (`LogNorm` with safe fallback) in [quicklooks.py](../milgrau/viz/quicklooks.py) and aligned 3-panel + pixel-matched mask figures in [viz/cloud_mask.py](../milgrau/viz/cloud_mask.py), replacing hardcoded machine paths.
+- [x] Gate high-altitude opacity reference (`15.5–18.5 km`) with `min_reference_snr = 5.0` (`LEVEL1_CLOUD_MASK_METHOD_VERSION = "2"`), combining uncorrelated shot noise, correlated `background_standard_error * r^2`, and empirical first-difference scatter; eliminates daytime false `opaque` flags (`144 -> 0` on `20240913`, `157 -> 0` on `20241008`, `94 -> 0` on `20241127`, `113 -> 0` on `20250521`) while preserving nighttime opaque detection (`37` on `20250510`, `33` on `20250912`).
+- [x] Add 2-stage warm lower-troposphere classifier (`LEVEL1_CLOUD_MASK_METHOD_VERSION = "3"`, `aerosol_filter` in [cloud_mask.py](../milgrau/level1/cloud_mask.py)): couples tracked WCT PBL context with peak-to-below-base contrast, temporal texture, temperature (`> -10 °C`), and an opaque-cloud safeguard to reclassify dense PBL tops and stratified smoke/aerosol layers into explicit `CLOUD_AEROSOL_OR_PBL (2)` (`profile_has_aerosol_or_pbl_layer`, rendered separately on [viz/cloud_mask.py](../milgrau/viz/cloud_mask.py)) while keeping cumulus, opaque low clouds, and cirrus as `CLOUD_DETECTED (1)`.
+- [x] Verify with unit/regression tests (including daytime low-SNR noise and smoke/PBL vs. cumulus regressions) plus `ruff check`, and inspect exploratory real-L1 runs (`.state/validation/20261217-phase4-cloudmask/`, `20261217-phase4-cli-test/`, `20261217-phase4-snr/`, and `20261217-phase4-v3/`, outside Git) across 2015, 2024, 2025 and 2026 sessions.
+
+**Real-data observations feeding next Phase 4 iteration:**
+- Clean night (`spu_20260828-0419Z_20260828-0620Z`), brief cirrus (`spu_20250519-0419Z_20250519-0620Z`), mixed cirrus + opaque low cloud (`spu_20250912-0419Z_20250912-0620Z`), persistent cirrus (`spu_20250510-0419Z_20250510-0620Z`), and legacy 2015 L1 (`spu_20150106-1149Z_20150106-1409Z`) processed cleanly with pixel-exact quicklook alignment.
+- Daytime biomass-burning smoke session (`spu_20240913-1549Z_20240913-1750Z`) exposed two open scientific refinements recorded under [Phase 4](#phase-4-cloud-mask): (1) low daytime SNR in `532.PC` at 15.5–18.5 km produces false `opaque` flags without SNR gating, and (2) dense PBL tops and stratified smoke plumes trigger the amplitude-only detector without base-gradient, texture and multispectral (`1064/532`) cloud-vs-smoke discrimination.
+
+### PBL-DIAG-20261217 — Opt-in L1 WCT + tracked PBL diagnostic
+
+- [x] Implement opt-in Level 1 PBL diagnostic ([pbl_diagnostic.py](../milgrau/level1/pbl_diagnostic.py)), atomic NetCDF product (`*_L1_pbl.nc`), incremental reuse check, and CLI (`milgrau-lipancora --pbl-diagnostic [--pbl-output-dir DIR] [-i ...] [--force]`) without changing canonical `PBL_Height_km` (`level1.pbl_diagnostic.enabled: false`).
+- [x] Implement channel priority (`1064.AN -> 532.AN` for 2015–2019 compatibility), multi-scale Haar WCT (`180/300/450 m`) on a clean `30 m` grid (`500–4200 m`), daytime entrainment variance weighting, Viterbi temporal tracking within gap-free runs, secondary elevated/residual layer tracking (`pbl_secondary_layer_km`), independent radiosonde QA references (`parcel` + `max dθ/dz` with `|Δt| ≤ 2 h` match flag), and overlap-caution flagging (`< 0.65 km`).
+- [x] Diagnose and fix cumulus-topped PBL failure observed on `spu_20241127-1600Z_20241127-1800Z`: mask bins at/above `cloud_cap_m` before computing WCT/variance normalization so 100× cumulus peaks do not collapse WCT confidence or pull the tracker downward, and anchor cumulus-capped mixed layers to cloud base (LCL) while preserving sub-cloud PBL detection beneath higher clouds.
+- [x] Add high-contrast comparison figure ([viz/pbl.py](../milgrau/viz/pbl.py)) and improve legend contrast/placement in both PBL and cloud-mask diagnostic plots (dark-outlined white curves, top legend strip outside heatmap, larger flag legends).
+- [x] Verify with unit/regression tests ([test_level1_pbl_diagnostic.py](../tests/test_level1_pbl_diagnostic.py), [test_cli_options.py](../tests/test_cli_options.py)), `ruff check`, and real-L1 runs across 2015 and 2024–2026 sessions (reducing profile-to-profile p95 jumps from `666–851 m` to `30–90 m` on `20240913` and `20241008`, isolating the `3.94 km` biomass-burning smoke plume separately from the `2.62 km` PBL on `20240913`).
 
 ### Implemented audit findings
 

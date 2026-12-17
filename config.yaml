@@ -84,6 +84,16 @@ level1:
       bin_shift_bins: 0
       background_offset: 0.0
 
+  # Optional Level 1 2D cloud-mask diagnostic (opt-in; disabled by default so
+  # canonical L1/L2 outputs remain unchanged during Phase 4 validation).
+  cloud_mask:
+    enabled: false
+
+  # Optional Level 1 WCT + temporal-tracking PBL diagnostic (opt-in; disabled
+  # by default so canonical PBL_Height_km remains unchanged during evaluation).
+  pbl_diagnostic:
+    enabled: false
+
   atmosphere:
     # Productive priority: ERA5 (including validated cache) -> Wyoming observed
     # radiosonde -> locally archived NOAA IGRA2 -> explicit USSA76 fallback.
@@ -145,6 +155,7 @@ visualization:
     max_altitude_bins: 1200
     missing_data_color: "lightgray"
     colormap: "jet"
+    color_scale: "log"
   atmospheric_profile:
     max_altitude_km: 30.0
     evolution_max_altitude_bins: 600

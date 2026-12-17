@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from matplotlib.colors import LogNorm
 import matplotlib.dates as mdates
 import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
@@ -17,6 +18,16 @@ from milgrau.viz.style import add_footer_and_logos, channel_color, get_output_se
 
 RCS_VARIABLE = "range_corrected_signal"
 RCS_ERROR_VARIABLE = "range_corrected_signal_error"
+
+QUICKLOOK_FIGSIZE: tuple[float, float] = (15.0, 7.5)
+QUICKLOOK_GRIDSPEC_WIDTH_RATIOS: tuple[int, int] = (4, 1)
+QUICKLOOK_GRIDSPEC_WSPACE: float = 0.03
+QUICKLOOK_SUBPLOTS_ADJUST: dict[str, float] = {
+    "left": 0.14,
+    "bottom": 0.15,
+    "right": 0.95,
+    "top": 0.88,
+}
 
 
 def extract_datetime_strings(ds: xr.Dataset) -> tuple[str, str]:
@@ -271,6 +282,91 @@ def _quicklook_colormap(config: dict[str, Any]):
     return cmap
 
 
+def quicklook_lower_altitude_km(channel_name: str) -> float:
+    """Return the canonical lower altitude bound (km) for a channel quicklook."""
+    pretty_channel = format_channel_name(channel_name)
+    return 0.16 if "AN" in pretty_channel else 0.5
+
+
+def quicklook_time_axis_limits(
+    time_values: Any,
+    config: dict[str, Any],
+    *,
+    time_range_utc: tuple[pd.Timestamp, pd.Timestamp] | None = None,
+) -> tuple[float, float]:
+    """Return Matplotlib date limits matching ``plot_quicklook`` for the same session.
+
+    Computes the exact outer pcolormesh cell edges produced by decimation,
+    gap-marker insertion, and single-profile padding so overlay/mask figures
+    align pixel-for-pixel with the canonical RCS quicklook.
+    """
+    if time_range_utc is not None:
+        start_utc, end_utc = time_range_utc
+        if end_utc <= start_utc:
+            raise ValueError("time_range_utc end must be later than start.")
+        return float(mdates.date2num(pd.Timestamp(start_utc).to_pydatetime())), float(
+            mdates.date2num(pd.Timestamp(end_utc).to_pydatetime())
+        )
+
+    times = pd.to_datetime(time_values)
+    dummy = xr.DataArray(
+        np.ones((len(times), 1), dtype=np.float32),
+        dims=("time", "altitude"),
+        coords={"time": times.to_numpy(dtype="datetime64[ns]"), "altitude": np.array([1.0])},
+    )
+    display = _single_profile_display_context(
+        _insert_time_gap_markers(_decimate_for_display(dummy, config), config)
+    )
+    t_num = mdates.date2num(pd.to_datetime(display["time"].values).to_pydatetime())
+    if len(t_num) >= 2:
+        t_start = float(t_num[0] - (t_num[1] - t_num[0]) / 2.0)
+        t_end = float(t_num[-1] + (t_num[-1] - t_num[-2]) / 2.0)
+        return t_start, t_end
+    if len(t_num) == 1:
+        half_min = 0.5 / 1440.0
+        return float(t_num[0] - half_min), float(t_num[0] + half_min)
+    raise ValueError("Cannot determine quicklook time axis limits from empty time array.")
+
+
+def _quicklook_log_norm(
+    display_data: xr.DataArray,
+    *,
+    lower_altitude_km: float,
+    max_altitude_km: float,
+) -> tuple[xr.DataArray, LogNorm | None]:
+    """Prepare positive-only display copy and robust LogNorm for log quicklooks.
+
+    Never modifies the scientific DataArray. Falls back to ``None`` (linear)
+    when fewer than two distinct positive values exist in the plotted range.
+    """
+    alt = np.asarray(display_data["altitude"].values, dtype=np.float64)
+    in_range = (alt >= lower_altitude_km) & (alt <= max_altitude_km)
+    values = np.asarray(display_data.values, dtype=np.float64)
+    positive_mask = np.isfinite(values) & (values > 0.0)
+    if not positive_mask.any():
+        return display_data, None
+
+    # Use > 1 km when available (matching lidar near-field practice) to avoid
+    # boundary-layer or overlap spikes compressing high-altitude cirrus contrast.
+    alt_ref = in_range & (alt > 1.0)
+    sample = values[:, alt_ref] if (values.ndim == 2 and alt_ref.any()) else values
+    if values.ndim == 2 and in_range.any() and not np.any(np.isfinite(sample) & (sample > 0.0)):
+        sample = values[:, in_range]
+    pos_sample = sample[np.isfinite(sample) & (sample > 0.0)]
+    if pos_sample.size == 0:
+        pos_sample = values[positive_mask]
+
+    v_min, v_max = np.percentile(pos_sample, [2.0, 99.5])
+    if not (np.isfinite(v_min) and np.isfinite(v_max) and v_min > 0.0 and v_max > v_min):
+        v_min = float(np.min(pos_sample))
+        v_max = float(np.max(pos_sample))
+        if not (np.isfinite(v_min) and np.isfinite(v_max) and v_min > 0.0 and v_max > v_min):
+            return display_data, None
+
+    positive_only = display_data.where(display_data > 0)
+    return positive_only, LogNorm(vmin=float(v_min), vmax=float(v_max))
+
+
 def plot_quicklook(
     data_slice: xr.DataArray,
     error_slice: xr.DataArray,
@@ -301,25 +397,50 @@ def plot_quicklook(
     one_profile = "time" in display_data.dims and display_data.sizes["time"] == 1
     display_data = _single_profile_display_context(display_data)
 
-    fig = plt.figure(figsize=(15, 7.5))
-    gs = gridspec.GridSpec(1, 2, width_ratios=[4, 1], wspace=0.03)
-
-    ax0 = plt.subplot(gs[0])
-    # Always render a time/altitude heatmap, even with one altitude bin.
-    # Generic DataArray.plot() squeezes singleton dimensions into a line plot.
-    plot = display_data.plot.pcolormesh(
-        x="time",
-        y="altitude",
-        cmap=_quicklook_colormap(config),
-        robust=True,
-        vmin=0,
-        add_colorbar=False,
-        ax=ax0,
-        add_labels=False,
-        rasterized=True,
+    fig = plt.figure(figsize=QUICKLOOK_FIGSIZE)
+    gs = gridspec.GridSpec(
+        1,
+        2,
+        width_ratios=list(QUICKLOOK_GRIDSPEC_WIDTH_RATIOS),
+        wspace=QUICKLOOK_GRIDSPEC_WSPACE,
     )
 
-    lower_altitude = 0.16 if "AN" in pretty_channel else 0.5
+    ax0 = plt.subplot(gs[0])
+    lower_altitude = quicklook_lower_altitude_km(channel_name)
+    use_log = resolved.quicklook.color_scale == "log"
+    plot_data = display_data
+    log_norm: LogNorm | None = None
+    if use_log:
+        plot_data, log_norm = _quicklook_log_norm(
+            display_data,
+            lower_altitude_km=lower_altitude,
+            max_altitude_km=float(max_altitude),
+        )
+    # Always render a time/altitude heatmap, even with one altitude bin.
+    # Generic DataArray.plot() squeezes singleton dimensions into a line plot.
+    if log_norm is not None:
+        plot = plot_data.plot.pcolormesh(
+            x="time",
+            y="altitude",
+            cmap=_quicklook_colormap(config),
+            norm=log_norm,
+            add_colorbar=False,
+            ax=ax0,
+            add_labels=False,
+            rasterized=True,
+        )
+    else:
+        plot = display_data.plot.pcolormesh(
+            x="time",
+            y="altitude",
+            cmap=_quicklook_colormap(config),
+            robust=True,
+            vmin=0,
+            add_colorbar=False,
+            ax=ax0,
+            add_labels=False,
+            rasterized=True,
+        )
     if time_range_utc is None:
         del session_id, timezone_name
         ax0.set_facecolor(resolve_visualization_config(config).quicklook.missing_data_color)
@@ -407,7 +528,7 @@ def plot_quicklook(
     if has_legend:
         ax1.legend(loc="upper right", framealpha=0.9, fontsize=9, facecolor="white", edgecolor="black")
 
-    plt.subplots_adjust(left=0.14, bottom=0.15, right=0.95, top=0.88)
+    plt.subplots_adjust(**QUICKLOOK_SUBPLOTS_ADJUST)
     cb_ax = fig.add_axes([0.06, 0.15, 0.015, 0.73])
     cb = fig.colorbar(plot, cax=cb_ax, orientation="vertical")
     cb.set_label("Intensity [a.u.]", fontsize=12, fontweight="bold")

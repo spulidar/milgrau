@@ -15,6 +15,8 @@ LEVEL0_SUFFIX = "_L0.nc"
 LEVEL0_SCC_SUFFIX = "_L0_scc.nc"
 LEVEL1_SUFFIX = "_L1.nc"
 LEVEL1_SCC_SUFFIX = "_L1_scc.nc"
+LEVEL1_CLOUD_MASK_SUFFIX = "_L1_cloudmask.nc"
+LEVEL1_PBL_DIAGNOSTIC_SUFFIX = "_L1_pbl.nc"
 LEVEL2_SUFFIX = "_L2.nc"
 
 _STATION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -335,3 +337,84 @@ def global_mean_rcs_output_path(
 ) -> Path:
     suffix = str(output_format).lstrip(".").lower()
     return Path(output_folder) / f"{file_name_prefix}_L1_MeanRCS.{suffix}"
+
+
+def level1_cloud_mask_output_path(
+    level1_file: str | Path,
+    *,
+    output_dir: str | Path | None = None,
+) -> Path:
+    """Return the separate opt-in Level 1 cloud-mask NetCDF path."""
+    path = Path(level1_file)
+    parent = path.parent if output_dir is None else Path(output_dir)
+    stem = path.stem
+    if stem.endswith("_L1_scc"):
+        prefix = stem[: -len("_L1_scc")] + "_scc"
+    elif stem.endswith("_L1"):
+        prefix = stem[: -len("_L1")]
+    else:
+        prefix = stem
+    return parent / f"{prefix}{LEVEL1_CLOUD_MASK_SUFFIX}"
+
+
+def cloud_mask_diagnostic_figure_path(
+    output_folder: str | Path,
+    file_name_prefix: str,
+    channel_token: str,
+    output_format: str,
+) -> Path:
+    """Return the 3-panel Level 1 cloud-mask diagnostic figure path."""
+    safe_channel = re.sub(r"[^A-Za-z0-9]+", "", str(channel_token).strip())
+    if not safe_channel:
+        raise ValueError("channel_token must contain at least one alphanumeric character.")
+    suffix = str(output_format).lstrip(".").lower()
+    return Path(output_folder) / f"{file_name_prefix}_L1_CloudMaskDiag_{safe_channel}.{suffix}"
+
+
+def cloud_mask_quicklook_figure_path(
+    output_folder: str | Path,
+    file_name_prefix: str,
+    channel_token: str,
+    max_altitude_km: float,
+    output_format: str,
+) -> Path:
+    """Return the quicklook-aligned Level 1 cloud-mask figure path."""
+    safe_channel = re.sub(r"[^A-Za-z0-9]+", "", str(channel_token).strip())
+    if not safe_channel:
+        raise ValueError("channel_token must contain at least one alphanumeric character.")
+    suffix = str(output_format).lstrip(".").lower()
+    return Path(output_folder) / (
+        f"{file_name_prefix}_L1_CloudMask_{safe_channel}_{float(max_altitude_km):g}km.{suffix}"
+    )
+
+
+def level1_pbl_diagnostic_output_path(
+    level1_file: str | Path,
+    *,
+    output_dir: str | Path | None = None,
+) -> Path:
+    """Return the separate opt-in Level 1 PBL diagnostic NetCDF path."""
+    path = Path(level1_file)
+    parent = path.parent if output_dir is None else Path(output_dir)
+    stem = path.stem
+    if stem.endswith("_L1_scc"):
+        prefix = stem[: -len("_L1_scc")] + "_scc"
+    elif stem.endswith("_L1"):
+        prefix = stem[: -len("_L1")]
+    else:
+        prefix = stem
+    return parent / f"{prefix}{LEVEL1_PBL_DIAGNOSTIC_SUFFIX}"
+
+
+def pbl_diagnostic_figure_path(
+    output_folder: str | Path,
+    file_name_prefix: str,
+    channel_token: str,
+    output_format: str,
+) -> Path:
+    """Return the Level 1 PBL diagnostic comparison figure path."""
+    safe_channel = re.sub(r"[^A-Za-z0-9]+", "", str(channel_token).strip())
+    if not safe_channel:
+        raise ValueError("channel_token must contain at least one alphanumeric character.")
+    suffix = str(output_format).lstrip(".").lower()
+    return Path(output_folder) / f"{file_name_prefix}_L1_PBLDiag_{safe_channel}.{suffix}"

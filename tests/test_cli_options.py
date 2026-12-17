@@ -161,6 +161,115 @@ def test_lipancora_exposes_figures_only_recovery_mode() -> None:
     assert forced.force is True
 
 
+def test_lipancora_exposes_opt_in_cloud_mask_cli_with_optional_inputs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    parser = lipancora._build_parser()
+    option_strings = {
+        option
+        for action in parser._actions
+        for option in action.option_strings
+    }
+    assert "--cloud-mask" in option_strings
+    assert "--cloud-mask-output-dir" in option_strings
+
+    # Without -i, inputs is empty -> runs for all discovered L1 files
+    all_args = parser.parse_args(["--cloud-mask"])
+    assert all_args.cloud_mask is True
+    assert all_args.inputs == []
+    assert all_args.force is False
+    assert all_args.cloud_mask_output_dir is None
+
+    # With -i and optional output dir
+    sel_args = parser.parse_args(
+        ["--cloud-mask", "--force", "-i", "20250912", "--cloud-mask-output-dir", str(tmp_path)]
+    )
+    assert sel_args.cloud_mask is True
+    assert sel_args.force is True
+    assert sel_args.inputs == [["20250912"]]
+    assert sel_args.cloud_mask_output_dir == tmp_path
+
+    # End-to-end _process_cloud_mask discovers all L1 files when inputs is None
+    processed = tmp_path / "processed"
+    s1 = processed / "spu" / "2025" / "05" / "spu_20250510-0419Z_20250510-0620Z"
+    s2 = processed / "spu" / "2025" / "09" / "spu_20250912-0419Z_20250912-0620Z"
+    s1.mkdir(parents=True)
+    s2.mkdir(parents=True)
+    l1_a = s1 / "spu_20250510-0419Z_20250510-0620Z_L1.nc"
+    l1_b = s2 / "spu_20250912-0419Z_20250912-0620Z_L1.nc"
+    l1_a.write_bytes(b"a")
+    l1_b.write_bytes(b"b")
+    # Existing *_L1_cloudmask.nc must never be picked up as an L1 input
+    (s1 / "spu_20250510-0419Z_20250510-0620Z_L1_cloudmask.nc").write_bytes(b"cm")
+
+    seen: list[Path] = []
+
+    def fake_run(path, cfg, logger, *, output_dir=None, root_dir=None):
+        del logger, root_dir
+        assert cfg["level1"]["cloud_mask"]["enabled"] is True
+        assert output_dir is None
+        seen.append(Path(path))
+        return ExecutionResult.success("level1.cloud_mask", "ok", input_path=path)
+
+    monkeypatch.setattr(lipancora, "run_level1_cloud_mask", fake_run)
+    cfg = {
+        "directories": {"processed_data": str(processed)},
+        "processing": {"incremental": True},
+        "level1": {"cloud_mask": {"enabled": False}},
+        "_station_catalog": {"station": {"id": "spu", "timezone": "America/Sao_Paulo"}},
+    }
+    summary = lipancora._process_cloud_mask(all_args, cfg, logging.getLogger("test.cli.cm"))
+    assert seen == [l1_a, l1_b]
+    assert len(summary.results) == 2
+    assert cfg["level1"]["cloud_mask"] == {"enabled": False}  # never mutated in place
+
+
+def test_lipancora_exposes_opt_in_pbl_diagnostic_cli_with_optional_inputs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    parser = lipancora._build_parser()
+    option_strings = {
+        option
+        for action in parser._actions
+        for option in action.option_strings
+    }
+    assert "--pbl-diagnostic" in option_strings
+    assert "--pbl-output-dir" in option_strings
+
+    all_args = parser.parse_args(["--pbl-diagnostic"])
+    assert all_args.pbl_diagnostic is True
+    assert all_args.inputs == []
+    assert all_args.pbl_output_dir is None
+
+    processed = tmp_path / "processed"
+    s1 = processed / "spu" / "2025" / "05" / "spu_20250510-0419Z_20250510-0620Z"
+    s1.mkdir(parents=True)
+    l1_a = s1 / "spu_20250510-0419Z_20250510-0620Z_L1.nc"
+    l1_a.write_bytes(b"a")
+    (s1 / "spu_20250510-0419Z_20250510-0620Z_L1_pbl.nc").write_bytes(b"pbl")
+
+    seen: list[Path] = []
+
+    def fake_pbl(path, cfg, logger, *, output_dir=None, root_dir=None):
+        del logger, root_dir
+        assert cfg["level1"]["pbl_diagnostic"]["enabled"] is True
+        assert output_dir is None
+        seen.append(Path(path))
+        return ExecutionResult.success("level1.pbl_diagnostic", "ok", input_path=path)
+
+    monkeypatch.setattr(lipancora, "run_level1_pbl_diagnostic", fake_pbl)
+    cfg = {
+        "directories": {"processed_data": str(processed)},
+        "processing": {"incremental": True},
+        "level1": {"pbl_diagnostic": {"enabled": False}},
+        "_station_catalog": {"station": {"id": "spu", "timezone": "America/Sao_Paulo"}},
+    }
+    summary = lipancora._process_pbl_diagnostic(all_args, cfg, logging.getLogger("test.cli.pbl"))
+    assert seen == [l1_a]
+    assert len(summary.results) == 1
+    assert cfg["level1"]["pbl_diagnostic"] == {"enabled": False}
+
+
 def test_lipancora_radiosonde_only_cli_keeps_default_config_unchanged() -> None:
     from milgrau.config.loader import load_config
     from milgrau.level1.config import resolve_level1_config

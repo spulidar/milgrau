@@ -91,3 +91,16 @@ def test_quicklook_memory_limits_are_required_positive_integers() -> None:
         config["visualization"]["quicklook"][key] = 0
         with pytest.raises(VisualizationConfigurationError, match=key):
             resolve_visualization_config(config)
+
+
+def test_quicklook_color_scale_accepts_linear_and_log_and_rejects_unknown() -> None:
+    assert resolve_visualization_config(_config()).quicklook.color_scale == "linear"
+
+    log_cfg = _config()
+    log_cfg["visualization"]["quicklook"]["color_scale"] = "log"
+    assert resolve_visualization_config(log_cfg).quicklook.color_scale == "log"
+
+    bad_cfg = _config()
+    bad_cfg["visualization"]["quicklook"]["color_scale"] = "sqrt"
+    with pytest.raises(VisualizationConfigurationError, match="color_scale"):
+        resolve_visualization_config(bad_cfg)

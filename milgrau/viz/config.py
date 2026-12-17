@@ -30,6 +30,7 @@ class QuicklookConfig:
     max_altitude_bins: int
     missing_data_color: str
     colormap: str
+    color_scale: str = "linear"
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +74,17 @@ def _positive_int(value: Any, path: str) -> int:
 
 def _boolean(value: Any, path: str) -> bool:
     return require_boolean(value, path, error_cls=VisualizationConfigurationError)
+
+
+def _resolve_color_scale(quicklook: Mapping[str, Any]) -> str:
+    if "color_scale" not in quicklook:
+        return "linear"
+    scale = _text(quicklook["color_scale"], "visualization.quicklook.color_scale").lower()
+    if scale not in {"linear", "log"}:
+        raise VisualizationConfigurationError(
+            "Configuration visualization.quicklook.color_scale must be 'linear' or 'log'."
+        )
+    return scale
 
 
 def resolve_visualization_config(config: Mapping[str, Any]) -> VisualizationConfig:
@@ -146,6 +158,7 @@ def resolve_visualization_config(config: Mapping[str, Any]) -> VisualizationConf
             _required(quicklook, "colormap", "visualization.quicklook"),
             "visualization.quicklook.colormap",
         ),
+        color_scale=_resolve_color_scale(quicklook),
     )
     return VisualizationConfig(
         output_format=output_format,

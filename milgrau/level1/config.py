@@ -349,10 +349,25 @@ def _resolve_atmosphere_config(level1: Mapping[str, Any]) -> AtmosphereConfig:
 def resolve_level1_config(config: Mapping[str, Any]) -> Level1Config:
     """Resolve the complete productive LIPANCORA configuration without defaults."""
     level1 = _mapping(config.get("level1"), "level1")
-    _exact_keys(
+    _allowed_keys(
         level1,
-        {"background", "photon_counting", "pbl", "missing_channel_calibration", "atmosphere"},
-        "level1",
+        required={
+            "background",
+            "photon_counting",
+            "pbl",
+            "missing_channel_calibration",
+            "atmosphere",
+        },
+        allowed={
+            "background",
+            "photon_counting",
+            "pbl",
+            "missing_channel_calibration",
+            "atmosphere",
+            "cloud_mask",
+            "pbl_diagnostic",
+        },
+        label="level1",
     )
 
     background = _mapping(level1["background"], "level1.background")
