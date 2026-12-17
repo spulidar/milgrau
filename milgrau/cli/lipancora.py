@@ -336,11 +336,11 @@ def _radiosonde_only_config(config: dict) -> dict:
 def _apply_cds_queue_policy(config: dict, args: argparse.Namespace, logger) -> dict:
     """Only disable new CDS downloads; validated cached ERA5 remains first."""
     if (
-        args.figures_only
-        or args.cloud_mask
-        or args.pbl_diagnostic
-        or args.radiosonde_only
-        or args.no_cds_queue_check
+        getattr(args, "figures_only", False)
+        or getattr(args, "cloud_mask", False)
+        or getattr(args, "pbl_diagnostic", False)
+        or getattr(args, "radiosonde_only", False)
+        or getattr(args, "no_cds_queue_check", False)
     ):
         return config
     if args.cds_queue_threshold < 0:

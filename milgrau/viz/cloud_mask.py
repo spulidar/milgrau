@@ -26,7 +26,7 @@ from milgrau.io.paths import (
     cloud_mask_diagnostic_figure_path,
     cloud_mask_quicklook_figure_path,
 )
-from milgrau.level1.cloud_mask import (
+from milgrau.level1.diagnostics_common import (
     BIT_MISSING_RCS,
     BIT_SATURATED_PC,
     CLOUD_AEROSOL_OR_PBL,

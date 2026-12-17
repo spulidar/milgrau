@@ -56,12 +56,18 @@ from milgrau.io.paths import (
     logging_session_id,
     pbl_diagnostic_figure_path,
 )
-from milgrau.level1.cloud_mask import (
+from milgrau.level1.diagnostics_common import (
     CLOUD_DETECTED,
-    _altitude_meters_agl,
-    _contiguous_time_runs,
-    _rebin_factor_and_slice,
-    _rebin_mean_with_support,
+    PBL_BIT_CLOUD_CAPPED,
+    PBL_BIT_ELEVATED_LAYER_PRESENT,
+    PBL_BIT_LOW_CONFIDENCE,
+    PBL_BIT_MISSING_SIGNAL,
+    PBL_BIT_NEAR_LOWER_BOUND,
+    PBL_BIT_NEAR_UPPER_BOUND,
+    altitude_meters_agl,
+    contiguous_time_runs as _contiguous_time_runs,
+    rebin_factor_and_slice,
+    rebin_mean_with_support as _rebin_mean_with_support,
 )
 from milgrau.operations import ExecutionResult
 from milgrau.provenance import (
@@ -74,15 +80,6 @@ from milgrau.scientific import (
     LEVEL1_PBL_DIAGNOSTIC_SCHEMA_VERSION,
     LEVEL1_PBL_DIAGNOSTIC_SUPPORTED_SCHEMA_VERSIONS,
 )
-
-# Per-profile PBL quality bitmask (uint8)
-PBL_BIT_MISSING_SIGNAL: int = 1 << 0
-PBL_BIT_LOW_CONFIDENCE: int = 1 << 1
-PBL_BIT_NEAR_LOWER_BOUND: int = 1 << 2
-PBL_BIT_NEAR_UPPER_BOUND: int = 1 << 3
-PBL_BIT_CLOUD_CAPPED: int = 1 << 4
-PBL_BIT_ELEVATED_LAYER_PRESENT: int = 1 << 5
-
 
 class PblDiagnosticConfigurationError(ValueError):
     """Raised when opt-in Level 1 PBL diagnostic settings are incomplete or invalid."""
@@ -688,8 +685,10 @@ def compute_level1_pbl_diagnostic(
         raise PblDiagnosticInputError("Level 1 dataset lacks channel or range_corrected_signal.")
 
     selected_channel = _select_pbl_channel(ds_l1, pbl_config.channel_priority)
-    altitude_m = _altitude_meters_agl(ds_l1)
-    factor, _usable, native_dz_m = _rebin_factor_and_slice(altitude_m, pbl_config.vertical_resolution_m)
+    altitude_m = altitude_meters_agl(ds_l1, error_cls=PblDiagnosticInputError)
+    factor, _usable, native_dz_m = rebin_factor_and_slice(
+        altitude_m, pbl_config.vertical_resolution_m, error_cls=PblDiagnosticInputError
+    )
     effective_dz_m = native_dz_m * factor
 
     times = pd.to_datetime(ds_l1["time"].values)

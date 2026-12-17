@@ -15,7 +15,7 @@ import pandas as pd
 import xarray as xr
 
 from milgrau.io.paths import pbl_diagnostic_figure_path
-from milgrau.level1.pbl_diagnostic import (
+from milgrau.level1.diagnostics_common import (
     PBL_BIT_CLOUD_CAPPED,
     PBL_BIT_ELEVATED_LAYER_PRESENT,
     PBL_BIT_LOW_CONFIDENCE,

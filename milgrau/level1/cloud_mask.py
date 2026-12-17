@@ -54,6 +54,30 @@ from milgrau.io.paths import (
     level1_cloud_mask_output_path,
     logging_session_id,
 )
+from milgrau.level1.diagnostics_common import (
+    BIT_INVALID_ATMOSPHERE,
+    BIT_MISSING_RCS,
+    BIT_NONPOSITIVE_BASELINE,
+    BIT_OUTSIDE_SEARCH_REGION,
+    BIT_SATURATED_PC,
+    BIT_ZERO_NOISE_SCALE,
+    CLOUD_AEROSOL_OR_PBL,
+    CLOUD_CLEAR,
+    CLOUD_DETECTED,
+    CLOUD_UNSCREENED,
+    OPACITY_INDETERMINATE,
+    OPACITY_NON_OPAQUE,
+    OPACITY_OPAQUE,
+    REASON_DILATED_NEIGHBOR,
+    REASON_HIGH_CLOUD,
+    REASON_LOW_CLOUD,
+    REASON_OPAQUE,
+    REASON_UNSCREENED_PROFILE,
+    altitude_meters_agl,
+    contiguous_time_runs as _contiguous_time_runs,
+    rebin_factor_and_slice,
+    rebin_mean_with_support as _rebin_mean_with_support,
+)
 from milgrau.operations import ExecutionResult
 from milgrau.provenance import (
     file_sha256,
@@ -65,31 +89,6 @@ from milgrau.scientific import (
     LEVEL1_CLOUD_MASK_SCHEMA_VERSION,
     LEVEL1_CLOUD_MASK_SUPPORTED_SCHEMA_VERSIONS,
 )
-
-# 2D detection quality bitmask (uint8)
-BIT_MISSING_RCS: int = 1 << 0
-BIT_SATURATED_PC: int = 1 << 1
-BIT_INVALID_ATMOSPHERE: int = 1 << 2
-BIT_OUTSIDE_SEARCH_REGION: int = 1 << 3
-BIT_NONPOSITIVE_BASELINE: int = 1 << 4
-BIT_ZERO_NOISE_SCALE: int = 1 << 5
-
-# 1D profile exclusion reason bitmask (uint8)
-REASON_HIGH_CLOUD: int = 1 << 0
-REASON_OPAQUE: int = 1 << 1
-REASON_DILATED_NEIGHBOR: int = 1 << 2
-REASON_UNSCREENED_PROFILE: int = 1 << 3
-REASON_LOW_CLOUD: int = 1 << 4
-
-# Tri-state/four-state values for cloud_mask and opacity_state
-CLOUD_UNSCREENED: int = -1
-CLOUD_CLEAR: int = 0
-CLOUD_DETECTED: int = 1
-CLOUD_AEROSOL_OR_PBL: int = 2
-
-OPACITY_INDETERMINATE: int = -1
-OPACITY_NON_OPAQUE: int = 0
-OPACITY_OPAQUE: int = 1
 
 PROTOTYPE_REFERENCE = (
     "mascara_nuvens.py v1 (2026-11-05, Giovanni Souza; corrected ASL->AGL, "
@@ -592,19 +591,7 @@ def resolve_cloud_mask_config(config: Mapping[str, Any]) -> CloudMaskConfig:
 
 def _altitude_meters_agl(ds: xr.Dataset) -> np.ndarray:
     """Return 1D strictly increasing altitude grid in meters AGL."""
-    if "altitude" not in ds.coords:
-        raise CloudMaskInputError("Level 1 dataset lacks altitude coordinate.")
-    altitude = np.asarray(ds["altitude"].values, dtype=np.float64)
-    if altitude.ndim != 1 or altitude.size < 2 or not np.all(np.isfinite(altitude)):
-        raise CloudMaskInputError("Level 1 altitude coordinate must be a finite 1D array with >= 2 bins.")
-    units = str(ds["altitude"].attrs.get("units", ds.attrs.get("Altitude_units", "m"))).strip().lower()
-    if units in {"km", "kilometer", "kilometers"}:
-        altitude = altitude * 1000.0
-    elif units not in {"", "m", "meter", "meters", "m agl", "m a.g.l."}:
-        raise CloudMaskInputError(f"Unsupported Level 1 altitude units: {units!r}.")
-    if not np.all(np.diff(altitude) > 0.0):
-        raise CloudMaskInputError("Level 1 altitude coordinate must be strictly increasing.")
-    return altitude
+    return altitude_meters_agl(ds, error_cls=CloudMaskInputError)
 
 
 def _station_altitude_m(ds: xr.Dataset, config: Mapping[str, Any] | None = None) -> tuple[float, str]:
@@ -636,37 +623,7 @@ def _rebin_factor_and_slice(
     rebin_resolution_m: float,
 ) -> tuple[int, int, float]:
     """Return (rebin_factor, usable_native_bins, native_dz_m) for uniform vertical rebinning."""
-    diffs = np.diff(altitude_m)
-    native_dz = float(np.median(diffs))
-    if not np.isfinite(native_dz) or native_dz <= 0.0:
-        raise CloudMaskInputError("Cannot determine positive vertical bin spacing from altitude grid.")
-    factor = max(1, int(round(float(rebin_resolution_m) / native_dz)))
-    usable = (altitude_m.size // factor) * factor
-    if usable < factor:
-        raise CloudMaskInputError(
-            f"Altitude grid ({altitude_m.size} bins) is shorter than rebin factor {factor}."
-        )
-    return factor, usable, native_dz
-
-
-def _rebin_mean_with_support(
-    values: np.ndarray,
-    factor: int,
-    min_valid_fraction: float,
-) -> np.ndarray:
-    """Average the last axis in uniform blocks of ``factor`` bins with support control."""
-    usable = (values.shape[-1] // factor) * factor
-    reshaped = values[..., :usable].reshape(*values.shape[:-1], -1, factor)
-    finite = np.isfinite(reshaped)
-    counts = np.count_nonzero(finite, axis=-1)
-    min_count = max(1, int(np.ceil(float(min_valid_fraction) * factor)))
-    totals = np.where(finite, reshaped, 0.0).sum(axis=-1, dtype=np.float64)
-    return np.divide(
-        totals,
-        counts,
-        out=np.full(counts.shape, np.nan, dtype=np.float64),
-        where=counts >= min_count,
-    )
+    return rebin_factor_and_slice(altitude_m, rebin_resolution_m, error_cls=CloudMaskInputError)
 
 
 def _rebin_any_flag(mask: np.ndarray, factor: int) -> np.ndarray:
@@ -754,29 +711,6 @@ def _filter_vertical_runs(mask: np.ndarray, min_bins: int) -> np.ndarray:
             if stop - start >= min_bins:
                 out[prof_idx, start:stop] = True
     return out
-
-
-def _contiguous_time_runs(
-    times_ns: np.ndarray,
-    max_gap_seconds: float,
-    *,
-    segment_ids: np.ndarray | None = None,
-) -> list[tuple[int, int]]:
-    """Split profile indices into contiguous runs without bridging temporal gaps."""
-    n_prof = int(times_ns.size)
-    if n_prof == 0:
-        return []
-    max_gap_ns = int(round(float(max_gap_seconds) * 1e9))
-    runs: list[tuple[int, int]] = []
-    start = 0
-    for idx in range(n_prof - 1):
-        dt_ns = int(times_ns[idx + 1] - times_ns[idx])
-        segment_break = segment_ids is not None and str(segment_ids[idx + 1]) != str(segment_ids[idx])
-        if dt_ns < 0 or dt_ns > max_gap_ns or segment_break:
-            runs.append((start, idx + 1))
-            start = idx + 1
-    runs.append((start, n_prof))
-    return runs
 
 
 def _filter_temporal_persistence(
